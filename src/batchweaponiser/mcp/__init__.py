@@ -1,0 +1,1 @@
+"""BatchWeaponiser MCP server package."""

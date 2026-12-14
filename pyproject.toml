@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "batchweaponiser"
+version = "1.0.0rc2"
+description = "Preview-first MCP automation for FMOD Studio and Audiokinetic Wwise."
+readme = "README.md"
+authors = [{name = "Kurstin-Audio"}]
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.10"
+dependencies = [
+  "anyio>=4.5",
+  "waapi-client>=0.8",
+  # Protocol 2026-07-28 uses SDK 2's MCPServer, not v1's FastMCP.
+  # Pin the tested wire implementation; upgrades require protocol regression tests.
+  "mcp==2.1.1",
+]
+
+[project.urls]
+Repository = "https://github.com/Kurstin-Audio/BatchWeaponiser-Wwise-FMOD-MCP"
+
+[project.scripts]
+batchweaponiser-mcp = "batchweaponiser.mcp.server:main"
+batchweaponiser-sync-embedded-bridge = "batchweaponiser.fmod.fmod_embedded_bridge_sync:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["batchweaponiser", "batchweaponiser.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"batchweaponiser.mcp" = ["widget.html"]
+"batchweaponiser.fmod" = ["fmod_bridge/*.js"]
