@@ -46,6 +46,7 @@ CREATE_RULES = {
     "create_event_folder": ("parent_folder", "EventFolder"),
     "create_event": ("parent_folder", "Event"),
     "create_bank": ("parent_folder", "Bank"),
+    "create_mixer_group": ("output", "MixerGroup"),
     "attach_parameter_preset": ("event", "ParameterProxy"),
     "create_group_track": ("event", "GroupTrack"),
     "create_timeline_track": ("event", "GroupTrack"),
@@ -198,6 +199,7 @@ def validate_authorization_scope(plan: Any, authorization_scope: dict[str, Any] 
     sidechain_input_plan_errors = validate_sidechain_input_plan(plan)
     if sidechain_input_plan_errors:
         raise ValueError("operation permissions exceed authorization_scope: " + sidechain_input_plan_errors[0])
+    from batchweaponiser.fmod.fmod_marker_tracks import existing_marker_host
     creates = {row["ref"]: set(row["types"]) for row in scope["create_under"]}
     fields = {row["ref"]: set(row["allowed_fields"]) for row in scope["existing_objects"]}
     imports = {(row["source_file"], row["asset_subdir"]) for row in scope["imports"]}
@@ -329,7 +331,10 @@ def validate_authorization_scope(plan: Any, authorization_scope: dict[str, Any] 
             permitted(results.get(d.get("modulator")) == "add_modulator", "sidechain input binding needs this plan's SidechainModulator")
             permitted(results.get(d.get("sidechain")) == "add_event_builtin_effect", "sidechain input binding needs this plan's Sidechain effect")
         elif op.type == ADD_PARAMETER_CONDITION_OPERATION:
-            permitted(results.get(d.get("event")) == "create_event", "addParameterCondition needs this plan's new Event")
+            host = d.get("event")
+            permitted(results.get(host) == "create_event" or (
+                existing_marker_host(host) and host in fields and "MarkerTrack" in creates.get(host, set())
+            ), "addParameterCondition needs this plan's new Event or an explicitly authorized Event GUID")
             permitted(
                 results.get(d.get("triggerable")) in {
                     "add_loop_region", "add_transition_marker", "add_transition_region",
@@ -356,12 +361,18 @@ def validate_authorization_scope(plan: Any, authorization_scope: dict[str, Any] 
         elif op.type == ADD_EVENT_GAME_PARAMETER_OPERATION:
             permitted(results.get(d.get("event")) == "create_event", "Event.addGameParameter needs this plan's new Event")
         elif op.type == "create_marker_track":
-            permitted(results.get(d.get("event")) == "create_event", "marker track needs this plan's new Event")
+            host = d.get("event")
+            permitted(results.get(host) == "create_event" or (
+                existing_marker_host(host) and host in fields and "MarkerTrack" in creates.get(host, set())
+            ), "marker track needs this plan's new Event or an explicitly authorized Event GUID")
         elif op.type in {"add_named_marker", "add_loop_region", "add_sustain_point", "add_transition_marker", "add_transition_region"}:
             permitted(results.get(d.get("track")) == "create_marker_track", "marker needs this plan's new MarkerTrack")
             if op.type in {"add_transition_marker", "add_transition_region"}:
                 permitted(results.get(d.get("destination")) in {"add_named_marker", "add_loop_region"},
                           "transition destination must be this plan's new NamedMarker or LoopRegion")
+                source = result_data[d["track"]]["event"]
+                destination_track = result_data[result_data[d["destination"]]["track"]]
+                permitted(destination_track.get("event") == source, "transition destination belongs to another Event")
         elif op.type == "add_project_tag":
             permitted(results.get(d.get("workspace")) != "create_event", "project tag cannot use an Event as its workspace")
             permitted(not str(d.get("workspace") or "").startswith("op:"), "project tag workspace must be the bound existing workspace")

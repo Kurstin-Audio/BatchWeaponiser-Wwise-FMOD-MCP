@@ -42,6 +42,19 @@ function readPathPreservationGraph(rootIds, cap, page) {
         }
         result.sort(); return result;
     }
+    var optionalUnset={
+        "MasterEventFolder": ["name"],
+        "Workspace": ["builtBanksEncryptionKey", "builtBanksOutputDirectory"],
+        "WorkspaceChangelist": ["filesOnHold", "filesExplicitlyLocked"],
+        "ProjectSettings": ["openWindows", "windowLayout"],
+        "SnapshotList": ["name"],
+        "SingleSound": ["name"],
+        "MasterAssetFolder": ["dawProjectSourceDirectory", "assetPath", "assetDirectory"],
+        "MasterTagFolder": ["name"],
+        "EventSound": ["name"],
+        "CommandSound": ["name"],
+        "GameParameter": ["enumerationLabels", "initialValue"]
+    };
     function property(value) {
         valuesRead++;
         if(typeof value==="string") textRead+=value.length;
@@ -99,7 +112,12 @@ function readPathPreservationGraph(rootIds, cap, page) {
                 if(/^ui/.test(pk) || ["cursorPosition","playheadPosition","isSelected"].indexOf(pk)!==-1) continue;
                 var rawValue;
                 rawValue=undefined;
-                try {rawValue=o[pk];row.properties[pk]=property(rawValue);}
+                try {
+                    rawValue=o[pk];
+                    // An unset optional property is distinct from null or an empty string.
+                    row.properties[pk]=((pk==="note" || (optionalUnset[row.entity]||[]).indexOf(pk)>=0) && rawValue===undefined) ?
+                        {$type:"Undefined"} : property(rawValue);
+                }
                 catch(propertyError) {throw Error("reachable property "+row.entity+" "+row.id+"."+pk+
                     " ("+typeof rawValue+", "+Object.prototype.toString.call(rawValue)+"): "+String(propertyError));}
             }

@@ -28,6 +28,7 @@ from batchweaponiser.fmod.fmod_plan import (
     validate_create_event_fields,
 )
 from batchweaponiser.fmod.fmod_state import (
+    ConfirmToken,
     ProjectMutationBusy,
     ProjectMutationLease,
     ProjectState,
@@ -930,18 +931,47 @@ def _run_fmod_apply_pipeline(
                                            abort=abort_after_successful_readback)
         from batchweaponiser.fmod.fmod_instance_limit_plan import has_instance_limit, has_legacy_instance_scalar
         if has_instance_limit(normalized) or has_legacy_instance_scalar(normalized):
-            # An independently bound private Bridge transaction is not the
-            # public Token/Metadata/lease lifecycle. Refuse before even live
-            # identity/state initialization; no token (including legacy ones)
-            # can grant this missing integration, on dry-run or execution.
-            raise FmodApplyRefused(
-                "Physical maxInstances public Apply is not qualified: exact EventMixerMaster scope, "
-                "Metadata field attribution, lease/finally and durable report/ACK wiring are required; "
-                "legacy Event.maxVoices plans cannot migrate implicitly",
-                phase="physical_instance_public_dispatch", confirmation=None,
-                public_execution_qualified=False, writes_may_have_applied=False,
-                state_uncertain=False,
-            )
+            from batchweaponiser.fmod.fmod_adapter import FmodBackendAdapter
+            from batchweaponiser.fmod.fmod_instance_limit_plan import bind_instance_limit_plan
+            from batchweaponiser.fmod.fmod_instance_limit_resources import BoundedInstanceLimitClient
+            from batchweaponiser.fmod.fmod_core import FmodStudioTcp
+            from batchweaponiser.mcp.fmod_instance_limit_lifecycle import preview_instance_limit, run_instance_limit
+            try:
+                if (not isinstance(adapter, FmodBackendAdapter) or path_authorization_scope is not None
+                        or ack_external_path_changes or abort_after_successful_readback
+                        or has_legacy_instance_scalar(normalized)):
+                    raise ValueError("An isolated physical instance plan and a typed FMOD adapter are required")
+                bind_instance_limit_plan(normalized, authorization_scope)
+            except ValueError as exc:
+                raise FmodApplyRefused(str(exc), phase="physical_instance_public_dispatch",
+                    confirmation=None, public_execution_qualified=False, writes_may_have_applied=False,
+                    state_uncertain=False) from exc
+            if not dry_run and not (ack_no_transaction and ack_metadata_changes and token):
+                raise FmodApplyRefused("Physical Apply requires both acknowledgements and a preview token")
+            if type(adapter.client) is FmodStudioTcp:
+                adapter.client.connect()
+                adapter = FmodBackendAdapter(BoundedInstanceLimitClient(adapter.client))
+            identity = _live_identity(adapter)
+            _confirm_path(confirm_project_path, identity["project_file"])
+            execution, evidence = _instance_limit_execution_plan(adapter, normalized, authorization_scope, identity)
+            from batchweaponiser.fmod.fmod_instance_limit_plan import require_instance_limit_build
+            try:
+                require_instance_limit_build(execution["instance_limit_execution"]["contract"])
+            except ValueError as exc:
+                raise FmodApplyRefused(str(exc)) from exc
+            state = ProjectState.for_key(identity["project_key"]).ensure()
+            # A native beginPlan cannot carry a contract larger than a single Studio frame.
+            from batchweaponiser.fmod.fmod_core import OFFICIAL_UNFRAMED_EVAL_MAX_WIRE_BYTES
+            contract = execution["instance_limit_execution"]["contract"]
+            if (type(adapter.client) is BoundedInstanceLimitClient and not contract["no_op"]
+                    and len(json.dumps(contract)) > OFFICIAL_UNFRAMED_EVAL_MAX_WIRE_BYTES):
+                from .fmod_cap_cas import run_cap_cas
+                return run_cap_cas(adapter, state, execution, identity, evidence, dry_run, token,
+                                   ack_no_transaction, ack_metadata_changes)
+            if dry_run:
+                return preview_instance_limit(adapter, state, execution, identity,
+                    ack_no_transaction=ack_no_transaction, ack_metadata_changes=ack_metadata_changes)
+            return run_instance_limit(adapter, state, execution, identity, token=token)
         from batchweaponiser.fmod.fmod_automation_factories import (
             has_automation_factory_operation,
             automation_factory_plan_on_proved_surfaces,
@@ -1162,6 +1192,11 @@ def _run_fmod_apply_pipeline(
         from batchweaponiser.fmod.fmod_container_preflight import bind_event_sound_baseline
         container_baseline = bind_event_sound_baseline(adapter, normalized, identity)
         if container_baseline is not None:
+            _live_identity(adapter, expected=identity)
+        from batchweaponiser.fmod.fmod_marker_tracks import bind_marker_hosts
+        marker_hosts = bind_marker_hosts(adapter, normalized, identity)
+        if marker_hosts:
+            validation["marker_hosts"] = marker_hosts
             _live_identity(adapter, expected=identity)
         execution = _execution_plan(normalized, identity, validation, normalized_scope, path_execution,
                                     bind_container_audio(adapter, normalized), container_baseline,
@@ -1562,7 +1597,8 @@ def _execution_plan(
         data["safety"]["marker_final_readback_required"] = True
         data.setdefault("qualification", {})
         data["qualification"].update({
-            "marker_creation": "new_event_addMarkerTrack_factories",
+            "marker_creation": ("existing_event_addMarkerTrack" if validation.get("marker_hosts")
+                                else "new_event_addMarkerTrack_factories"),
             "public_apply_supported": True,
             "runtime_qualified": False,
         })
@@ -1676,6 +1712,12 @@ def _execution_plan(
             ),
             "runtime_qualified": False,
             "live_contract_pending": not proved,
+        })
+    if validation.get("marker_hosts") and has_parameter_condition_operation(plan):
+        data["qualification"].update({
+            "parameter_condition_surface_recovery_proved": False,
+            "parameter_condition_recovery_scope": None,
+            "live_contract_pending": True,
         })
     from batchweaponiser.fmod.fmod_event_game_parameter import (
         has_event_game_parameter_operation,
@@ -2142,17 +2184,13 @@ def _preview(
     }
 
 
-def _perform(
-    adapter: Any,
+def _read_apply_token(
     state: ProjectState,
+    token: str,
     execution: dict[str, Any],
     initial_identity: dict[str, Any],
-    *,
-    token: str | None,
-    outcome: dict[str, Any],
-) -> dict[str, Any]:
-    if not token:
-        raise FmodApplyRefused("An Apply token is required. Run the dry-run first.")
+) -> tuple[TokenStore, ConfirmToken]:
+    """Check the recorded preview before live validation. Spending stays in _perform."""
     store = TokenStore(state)
     try:
         recorded = store.read(token)
@@ -2177,6 +2215,21 @@ def _perform(
         raise FmodApplyRefused("The token lacks the required Apply acknowledgements.")
     if canonical_plan_hash(execution) != recorded.plan_hash:
         raise FmodApplyRefused("The plan or live identity changed after preview; preview again.")
+    return store, recorded
+
+
+def _perform(
+    adapter: Any,
+    state: ProjectState,
+    execution: dict[str, Any],
+    initial_identity: dict[str, Any],
+    *,
+    token: str | None,
+    outcome: dict[str, Any],
+) -> dict[str, Any]:
+    if not token:
+        raise FmodApplyRefused("An Apply token is required. Run the dry-run first.")
+    store, recorded = _read_apply_token(state, token, execution, initial_identity)
 
     identity = _live_identity(adapter, expected=initial_identity)
     metadata_dir = Path(identity["metadata_dir"])
@@ -2208,10 +2261,16 @@ def _perform(
         external_review=bool(old_path and old_path["ack_external_path_changes"]))
     from batchweaponiser.fmod.fmod_container_contract import bind_container_audio, verify_container_readback
     from batchweaponiser.fmod.fmod_container_preflight import bind_event_sound_baseline
+    normalized = _normalized_plan(execution)
+    validation = _validate(adapter, normalized, live=True, path_execution=current_path)
+    if execution.get("validation", {}).get("marker_hosts"):
+        from batchweaponiser.fmod.fmod_marker_tracks import bind_marker_hosts
+        validation["marker_hosts"] = bind_marker_hosts(adapter, normalized, identity)
+        _live_identity(adapter, expected=initial_identity)
     current = _execution_plan(
-        _normalized_plan(execution),
+        normalized,
         identity,
-        _validate(adapter, _normalized_plan(execution), live=True, path_execution=current_path),
+        validation,
         execution.get("authorization_scope"),
         current_path,
         bind_container_audio(adapter, _normalized_plan(execution)),
@@ -2557,7 +2616,7 @@ def _perform(
             result["phase"] = "verify_markers_before_close"
             result["marker_verification"] = verify_marker_readback(
                 adapter, _normalized_plan(current), created_refs, result["operation_results"],
-                initial_identity)
+                initial_identity, hosts=current["validation"].get("marker_hosts"))
             if not result["marker_verification"]["passed"]:
                 result["selector_creation_outcome_uncertain"] = True
                 result["state_uncertain"] = True

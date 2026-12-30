@@ -15,6 +15,8 @@ from typing import Any
 SCALAR_RULES = {
     "note": ("Event", "string"),
     "maxVoices": ("Event", "one"),
+    "start": ("SingleSound", "time"),
+    "length": ("SingleSound", "duration"),
     "isCutoff": ("SingleSound", "boolean"),
     "looping": ("SingleSound", "boolean"),
     # Authoring base values: dB and semitones, not Engine linear multipliers.
@@ -91,6 +93,8 @@ def validate_scalar_value(prop: str, value: Any, *, previous: bool = False) -> N
             valid = False
         if valid and kind == "time":
             valid = value >= 0
+        if valid and kind == "duration":
+            valid = value > 0
         if valid and kind == "percent":
             valid = 0 <= value <= 100
         if valid and kind == "one":
@@ -168,6 +172,17 @@ def _target_node(core: dict[str, Any], target_id: str, prop: str, *, allow_neste
         raise ValueError("scoped scalar target is not an owned Event descendant")
     event_cut = rows[0]['entity'] == 'EventSound' and prop == 'isCutoff'
     multi_cut = rows[0]['entity'] == 'MultiSound' and prop == 'isCutoff'
+    if prop in {"start", "length"}:
+        _require_sheet_instrument_placement(core, target_id)
+        nodes = {row["id"]:row for row in core["nodes"]}
+        outgoing = [edge for edge in core["edges"] if edge["source"] == target_id]
+        sheet = next(edge["target"] for edge in outgoing if edge["relationship"] == "parameter")
+        audio = [nodes[e["target"]] for e in outgoing if e["relationship"] == "audioFile"]
+        if (nodes[sheet]["entity"] != "Timeline" or len(audio) != 1 or audio[0]["entity"] != "AudioFile"
+                or any(e["relationship"] in {"fadeInCurve", "fadeOutCurve"} for e in outgoing)):
+            raise ValueError("Timing requires a direct Timeline SingleSound with one AudioFile and no fades")
+        for key in ("start", "length"):
+            validate_scalar_value(key, rows[0]["properties"].get(key), previous=True)
     if prop in SHEET_SCALARS or event_cut or multi_cut:
         if ((prop in {'volume', 'pitch'} or event_cut) and rows[0]['entity'] in {'SingleSound', 'EventSound'}
                 and any((edge['source'], edge['relationship']) == (target_id, 'owner') for edge in core['edges'])):
@@ -369,6 +384,11 @@ def validate_scalar_graph(adapter: Any, data: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("scalar owner is not the exact existing Event")
     prop = data["property"]
     node = _target_node(core, target.get("id"), prop, allow_nested_edit=True)
+    if prop in {"start", "length"}:
+        props = dict(node["properties"], **{prop: data["value"]})
+        validate_scalar_value(prop, data["value"])
+        if props["start"] + props["length"] > 2147483.647:
+            raise ValueError("Timeline end exceeds the signed millisecond range")
     if target.get("entity") != node["entity"] or (target.get("path") or target.get("id")) != node["path"]:
         raise ValueError("scalar target identity changed during graph inspection")
     if node['entity'] == 'EventSound':

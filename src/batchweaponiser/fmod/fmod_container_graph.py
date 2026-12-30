@@ -23,7 +23,8 @@ Ownership — follow the destination and review its owned contents:
 Reference — record the destination as a leaf; do not traverse its contents:
   EventSound.event, CommandSound.commandTarget, *.parameter, *.audioTrack,
   *.preset, *.audioFile, Event.banks, Event.folder, Event.references,
-  *Sound.triggerConditions (leaf only; a non-empty list is not a qualified
+  *Sound.triggerConditions (SingleSound and EventSound can include a
+  ParameterCondition with its GameParameter; other subtypes are not a qualified
   writable condition graph and must fail close),
   ADSRModulator.objectBeingModulated, GroupTrack.event, Timeline.event,
   GroupTrack.mixerGroup <-> EventMixerGroup.groupTrack (name evidence only;

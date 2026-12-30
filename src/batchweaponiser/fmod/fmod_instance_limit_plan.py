@@ -12,6 +12,13 @@ REQUEST={'event','mixer','value','expected_current','expected_event_graph_sha256
 LEGACY_CAP_FIELDS=frozenset({'maxVoices','maxInstances','instanceStealing'})
 
 
+def require_instance_limit_build(contract):
+    native = contract["project_identity"]
+    if (tuple(native["version_tuple"]), native["build_number"]) not in {
+            ((2, 3, 9), 155646), ((2, 3, 14), 164239), ((2, 3, 15), 168126)}:
+        raise ValueError("Unsupported Studio build for physical instance limits")
+
+
 def has_instance_limit(plan):
     return any(op.enabled and op.type=='set_event_max_voices' for op in plan.operations)
 
@@ -45,6 +52,7 @@ def bind_instance_limit_plan(plan,scope,adapter=None):
         try:
             state=adapter.inspect_event_physical_state(request['event'],max_objects=10000)
             contract=build_instance_limit_state_contract(request,authority,state)
+            require_instance_limit_build(contract)
         except Exception as exc:
             error=ValueError(str(exc));error.details=dict(phase='physical_instance_plan_binding',
                 request=request,authorization_scope=authority,state=deepcopy(state),

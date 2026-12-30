@@ -803,6 +803,8 @@ def validate_offline(op: Operation, prior_refs: set[str]) -> tuple[list[str], li
             errors.append("new_name must be an exact safe FMOD name")
     if op.type == "set_property":
         from batchweaponiser.fmod.fmod_scalars import is_scoped_scalar, validate_scalar_value
+        if data.get("property") in ("start", "length") and not is_scoped_scalar(data):
+            errors.append("Timeline edits require exact scoped Event graph authorization")
         if is_scoped_scalar(data):
             for field in ("ref", "event"):
                 if not is_plan_ref(data.get(field)) or is_operation_ref(data.get(field)):
@@ -1154,7 +1156,7 @@ def _default_description(op_type: str, data: dict[str, Any]) -> str:
         "add_event_plugin_effect": "Create a plug-in effect on new Event {event} via official workspace.createPlugin(plugin_identifier) and owner=masterTrack.mixerGroup.effectChain; not addEffect, not a plug-in instrument, no parameter writes",
         "add_event_builtin_effect": "Create an official builtin effect on new Event {event} via MixerBusEffectChain.addEffect(effect_type) on masterTrack.mixerGroup.effectChain; string allowlist only, end of chain, no plugin identifiers, no parameter writes",
         "create_return_track": "Create an official Event return track named {name} on new Event {event} via Event.addReturnTrack(name); requires observed ReturnTrack.mixerReturn EventMixerReturn, not project MixerReturn or Wwise Aux",
-        "create_marker_track": "Create an official MarkerTrack on new Event {event} via Event.addMarkerTrack()",
+        "create_marker_track": "Create an official MarkerTrack on new or GUID-authorized Event {event} via Event.addMarkerTrack()",
         "add_named_marker": "Create an official NamedMarker {name} on new MarkerTrack {track} via MarkerTrack.addNamedMarker(name, position)",
         "add_loop_region": "Create an official LoopRegion {name} on new MarkerTrack {track} via MarkerTrack.addRegion(position, length, name, loopMode)",
         "add_sustain_point": "Create an official SustainPoint on new MarkerTrack {track} via MarkerTrack.addSustainPoint(position)",
@@ -1168,7 +1170,7 @@ def _default_description(op_type: str, data: dict[str, Any]) -> str:
         "copy_playlist_modes": "Copy both observed native modes from {source_container} to {container}; no enum-name inference or source mutation",
         "add_parameter_single_instrument": "Add parameter sound at {parameter_value} on {track}",
         "add_instrument_adsr": "Add ADSR to {instrument}",
-        "set_event_max_voices": "Set physical EventMixerMaster {mixer} maxInstances to one for {event}; preserve instanceStealing",
+        "set_event_max_voices": "Set physical EventMixerMaster {mixer} maxInstances to {value} for {event}; preserve instanceStealing",
         "verify_parameter_selector": "Verify parameter selector topology on {event}",
         "set_fade_in_curve": "Call official Sound.setFadeInCurve(length, optional curveShape) on existing Sound {ref}; recoverable only from observed absent presence via official length 0; no point format or AHDSR; numeric readback is not officially documented",
         "set_fade_out_curve": "Call official Sound.setFadeOutCurve(length, optional curveShape) on existing Sound {ref}; recoverable only from observed absent presence via official length 0; no point format or AHDSR; numeric readback is not officially documented",

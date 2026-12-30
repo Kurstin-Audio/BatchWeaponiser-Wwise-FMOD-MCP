@@ -48,7 +48,7 @@ def build_instance_limit_contract(data, scope, graph, census):
                     raise ValueError('Physical transaction graph/census reciprocal links disagree')
         identity=deepcopy(_literal_identity(raw['identity']))
         before_census=deepcopy(raw['passes']['first']);after_census=deepcopy(before_census)
-        next(row for row in after_census['nodes'] if row['id']==data['mixer'])['properties']['maxInstances']=1
+        next(row for row in after_census['nodes'] if row['id']==data['mixer'])['properties']['maxInstances']=data['value']
         contract=dict(schema=1,request=deepcopy(data),authorization_scope=deepcopy(scope),
             project_identity=identity,reader_sha256=checked['reader_sha256'],
             before=dict(graph=core,census=before_census),
@@ -57,7 +57,7 @@ def build_instance_limit_contract(data, scope, graph, census):
             runtime_sha256=hashlib.sha256((Path(__file__).parent/'fmod_bridge/instance_limit_runtime.js').read_bytes()).hexdigest(),
             after_event_graph_sha256=project_instance_limit(graph,data)['graph_sha256'],
             before_census_sha256=checked['census_sha256'],
-            no_op=data['expected_current']==1,external_consumers_verified=False,native_qualified=False)
+            no_op=data['expected_current']==data['value'],external_consumers_verified=False,native_qualified=False)
         contract['contract_sha256']=digest(contract)
         return contract
     except Exception as exc:

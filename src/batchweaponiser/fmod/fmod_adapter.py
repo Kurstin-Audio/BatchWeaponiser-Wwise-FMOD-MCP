@@ -812,6 +812,8 @@ class FmodBackendAdapter:
                 "parameter": frozenset({"ParameterPreset"}),
             },
             "create_group_track": {"event": frozenset({"Event"})},
+            "create_marker_track": {"event": frozenset({"Event"})},
+            "add_parameter_condition": {"event": frozenset({"Event"}), "parameter": frozenset({"ParameterPreset"})},
             "create_timeline_track": {"event": frozenset({"Event"})},
             "add_timeline_multi_instrument": {"event": frozenset({"Event"}), "track": frozenset({"GroupTrack"})},
             "add_timeline_event_instrument": {"event": frozenset({"Event"}), "track": frozenset({"GroupTrack"}), "target_event": frozenset({"Event"})},
@@ -1278,6 +1280,23 @@ class FmodBackendAdapter:
         ):
             raise ValueError("project conventions evidence is missing or unreadable")
         return payload
+
+    # Fixed operation, independent of the generic bridge dispatcher. Accept only
+    # the bound identifiers and the live evidence returned by our own preview.
+    STAGE_PAIRS_SHA256 = "f1c0f12453b361eb8efede6f15a6233358b0d5fab491857d998d46fc6d21a901"
+
+    def stage_pairs_fixed(self, identity, event, stage, phase, *, expected=None):
+        source = (Path(__file__).parent / "fmod_bridge" / "nest_stage_pairs.js").read_text("utf-8")
+        if hashlib.sha256(source.encode()).hexdigest() != self.STAGE_PAIRS_SHA256:
+            raise ValueError("Stage-pair script differs from the reviewed package")
+        data = {"project": identity["project_file"], "workspace": identity["workspace_id"],
+                "event": event, "stage": stage, "phase": phase, "apply": expected is not None,
+                "expected": expected}
+        expression = source.strip() + "(" + json.dumps(data, ensure_ascii=True, allow_nan=False) + ")"
+        result = self._client.evaluate(expression, kind="read" if expected is None else "apply").json()
+        if not isinstance(result, dict) or result.get("event") != event:
+            raise ValueError("Unexpected stage-pair reply")
+        return result
 
     def save_project_fixed(self, *, expected_identity: dict[str, Any] | None = None,
                            expected_script_sha256: str | None = None) -> dict[str, Any]:
@@ -1793,6 +1812,11 @@ class FmodBackendAdapter:
                 second_identity=second_identity,
                 enum_map=first_official.get("enum_map"),
                 truncated=False,
+                parameter_id=(
+                    first_official.get("parameter_id")
+                    if type(first_official.get("parameter_id")) is str
+                    else (payload.get("parameterId") if type(payload.get("parameterId")) is str else None)
+                ),
             )
         else:
             live_provenance = unperformed_live_official_property_provenance(
@@ -1810,6 +1834,7 @@ class FmodBackendAdapter:
                 },
                 identity=live_identity,
                 second_identity=second_identity,
+                parameter_id=payload.get("parameterId") if type(payload.get("parameterId")) is str else None,
             )
             official_audit = dict(official_audit, read_qualified=False, qualified=False)
             if LIVE_OFFICIAL_SCHEMA_UNOBTAINED not in official_audit["problems"]:
@@ -1885,6 +1910,11 @@ class FmodBackendAdapter:
         if source.count(begin) != 1 or source.count(end) != 1:
             raise ValueError("packaged Event graph reader boundaries are invalid")
         reader = source.split(begin, 1)[1].split(end, 1)[0]
+        # Keep the fixed reader below the observed fragmented TCP request size.
+        # Remove indentation only. The packaged reader contains no template literals.
+        if not any(line.endswith(chr(92)) or ("`" in line and not line.lstrip().startswith("//"))
+                   for line in reader.splitlines()):
+            reader = "\n".join(line.lstrip(" \t") for line in reader.split("\n"))
         if reference_leaf and container_close:
             raise ValueError("reference-leaf and container-close reads cannot be combined")
         if reference_leaf:
@@ -2711,26 +2741,57 @@ class FmodBackendAdapter:
             "includeDerived": spec.get("includeDerived") is not False,
             "entities": list(spec.get("entities") or []),
         }
-        script = "(function(){" + text + "return JSON.stringify(readOfficialMarkerCensusShard(" + json.dumps(invocation, ensure_ascii=True) + "));})()"
-        wire = (script + "\n").encode("utf-8")
-        if len(wire) > OFFICIAL_UNFRAMED_EVAL_MAX_WIRE_BYTES:
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": ["official marker census request exceeds the measured unframed Studio eval buffer"]}
-        try:
+        from urllib.parse import unquote_to_bytes
+
+        def failed(message):
+            return {"official_reader": False, "writes_performed": False, "documents": {},
+                    "types": {}, "problems": [message]}
+
+        def read_page(offset):
+            script = ("(function(){" + text + "return readMarkerPage(" +
+                      json.dumps(invocation, ensure_ascii=True) + "," + str(offset) + ");})()")
+            if len((script + "\n").encode("utf-8")) > OFFICIAL_UNFRAMED_EVAL_MAX_WIRE_BYTES:
+                raise ValueError("official marker census request exceeds the measured unframed Studio eval buffer")
             reply = self._client.evaluate(script, kind="read")
-        except Exception as exc:
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": [LIVE_OFFICIAL_MARKER_TWO_READ_UNOBTAINED + ": " + str(exc)]}
-        raw = reply.value
-        if type(raw) is not str:
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": ["official marker census reply is unreadable"]}
-        if len(raw.encode("utf-8")) > OFFICIAL_MARKER_BOUNDED_OUTPUT_BYTES:
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": ["official marker census reply exceeded the bounded 64KiB output"]}
-        try:
+            if type(reply.value) is not str:
+                raise ValueError("official marker census reply is unreadable")
+            if len(reply.value.encode("utf-8")) > OFFICIAL_MARKER_BOUNDED_OUTPUT_BYTES:
+                raise ValueError("official marker census reply exceeded the bounded 64KiB output")
             payload = reply.json()
-        except Exception:
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": ["official marker census reply was truncated or was not JSON"]}
-        if not isinstance(payload, dict):
-            return {"official_reader": False, "writes_performed": False, "documents": {}, "types": {}, "problems": ["official marker census payload is unreadable"]}
-        return payload
+            if type(payload) is not dict:
+                raise ValueError("official marker census payload is unreadable")
+            return payload
+
+        try:
+            page = read_page(0)
+            if "marker_page" not in page:
+                return page
+            total, digest = page.get("total"), page.get("digest")
+            if (type(total) is not int or not 60000 < total <= 15360000
+                    or type(digest) is not str or len(digest) != 64):
+                raise ValueError("invalid marker page manifest")
+            parts = []
+            for offset in range(0, total, 60000):
+                if offset:
+                    page = read_page(offset)
+                data = page.get("data")
+                if (set(page) != {"marker_page", "offset", "total", "digest", "data"}
+                        or type(page["marker_page"]) is not int or page["marker_page"] != 1
+                        or type(page["offset"]) is not int or page["offset"] != offset
+                        or type(page["total"]) is not int or page["total"] != total
+                        or page["digest"] != digest or type(data) is not str or not data.isascii()
+                        or len(data) != min(60000, total - offset)):
+                    raise ValueError("missing, duplicate or changed marker page")
+                parts.append(data)
+            raw = unquote_to_bytes("".join(parts))
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("marker census pages failed digest verification")
+            payload = json.loads(raw.decode("utf-8"))
+            if type(payload) is not dict or "marker_page" in payload:
+                raise ValueError("invalid marker census document")
+            return payload
+        except Exception as exc:
+            return failed(LIVE_OFFICIAL_MARKER_TWO_READ_UNOBTAINED + ": " + str(exc))
 
     def _read_official_marker_census_two_pass(self) -> tuple[dict[str, Any], dict[str, Any], str | None, list[str]]:
         from batchweaponiser.fmod.fmod_official_marker_census import (

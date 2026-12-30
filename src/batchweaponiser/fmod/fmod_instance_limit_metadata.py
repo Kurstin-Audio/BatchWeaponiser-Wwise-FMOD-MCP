@@ -144,7 +144,7 @@ def _prepare(contract,state,content):
     binding=dict(schema=1,instance_limit_contract_sha256=contract['contract_sha256'],
         physical_state_sha256=contract['physical_state_sha256'],before_files=source['files'],
         source_file=filename,owner_event_id=owner['event'],master_id=owner['mixer'],
-        original_raw_value=owner['current'],new_raw_value=1,serialized_field_present=present,
+        original_raw_value=owner['current'],new_raw_value=contract['request']['value'],serialized_field_present=present,
         no_op=contract['no_op'],saved_metadata_must_remain_identical=True,other_pending_files_allowed=False)
     binding['metadata_contract_sha256']=_hash(binding)
     return binding,source
@@ -184,10 +184,11 @@ def verify_instance_limit_metadata(contract,state,binding,before_content,saved_c
         overlay=dict(before_content);overlay[filename]=pending_content[filename]
         after=_complete(overlay);master_id=binding['master_id'];row=after['objects'].get(master_id)
         if not row or row['class']!='EventMixerMaster':raise ValueError('Physical master changed or disappeared')
-        field=_property(row,'maxInstances',1)
+        target=str(binding['new_raw_value'])
+        field=_property(row,'maxInstances',binding['new_raw_value'])
         old=before['objects'][master_id];expected=deepcopy(before['objects'])
         if binding['serialized_field_present']:
-            expected[master_id]['fields']['property:maxInstances']['children'][0]['text']='1'
+            expected[master_id]['fields']['property:maxInstances']['children'][0]['text']=target
         else:
             order=[key for key in row['order'] if key!='property:maxInstances']
             if order!=old['order']:raise ValueError('Physical field insertion reordered existing fields')
@@ -196,12 +197,12 @@ def verify_instance_limit_metadata(contract,state,binding,before_content,saved_c
         if after['objects']!=expected or after['documents']!=before['documents']:
             raise ValueError('Physical Metadata changed other objects/fields/order/annotations')
         raw_before=before_content[filename];raw_after=pending_content[filename]
-        a,b,c,d=_value_span(raw_after,master_id,'1')
+        a,b,c,d=_value_span(raw_after,master_id,target)
         if binding['serialized_field_present']:
             x,y,z,w=_value_span(raw_before,master_id,str(binding['original_raw_value']))
-            if raw_after!=raw_before[:z]+b'1'+raw_before[w:]:
+            if raw_after!=raw_before[:z]+target.encode('ascii')+raw_before[w:]:
                 raise ValueError('Physical value edit changed unrelated bytes')
-            span=dict(start=z,end=w,before=str(binding['original_raw_value']),after='1')
+            span=dict(start=z,end=w,before=str(binding['original_raw_value']),after=target)
         else:
             start,end=_inserted_span(raw_before,raw_after,a,b)
             span=dict(start=start,end=end,inserted_sha256=hashlib.sha256(raw_after[start:end]).hexdigest())

@@ -1,6 +1,6 @@
 # Your first two audio plans
 
-[中文](tutorial.zh-CN.md) · [Home](../README.md)
+[中文](tutorial.zh-CN.md) · [Home](../README.md) · [Native editing guide](native-edits.md)
 
 ## 1. Connect your assistant
 
@@ -79,3 +79,35 @@ For live inspection, open a saved project copy in FMOD Studio and enable its Scr
 | No tools | Run the configured executable with `--help`. Verify the absolute path and restart the client. A manually started stdio process waits silently for input. |
 | Tools listed, backend unavailable | Check the open project and the corresponding WAAPI or Script Server setting. |
 | Validation fails or token expires | Check the object path, project identity and unsaved changes. Generate a fresh preview after correcting the cause. |
+
+## FMOD stage pairs and KeyOff
+
+Use `nest_stage_pairs` on a saved, clean project with the event stopped. Each track must contain one non-looping async cutoff charge with a volume ADSR and one synchronous hit, both conditioned on the same numbered stage (1, 2, … in track order). All hits start 1 ms after a shared sustain point at the end of the charge region. The parent must have unlimited instances and no parameter sheets or nested events. Use a local labeled GameParameter ID including braces. Reserve index 0 for release. The stage selector must cover every numbered track.
+
+Pass this single operation to `draft_fmod_operation_plan` with a descriptive request. Replace all example IDs.
+
+```json
+[{
+  "type": "nest_stage_pairs",
+  "event": "{00000000-0000-0000-0000-000000000001}",
+  "stage_parameter": "{00000000-0000-0000-0000-000000000002}"
+}]
+```
+
+1. Run `validate_fmod_operation_plan` with the original draft and `check_fmod=true`. Review the event, sources, envelopes and ordered list of instruments to replace. Independently confirm the event and each sound before supplying `authorization_scope` with exactly `event` and `replace_sounds` in that order of sounds.
+2. Pass the original draft, `confirm_project_path` and that scope to `apply_fmod_operation_plan` with `dry_run=true`. After approving the replacement and lack of transactions, set both `ack_metadata_changes` and `ack_no_transaction` to true on the dry run to obtain a one-use token.
+3. Repeat with the same draft, scope, path and acknowledgments, the token, and `dry_run=false`. Inspect pending changes before saving separately. On interruption, inspect Studio and the snapshot before trying again. Apply has no automatic rollback, Save or Build.
+
+Set the stage before starting each instance. Keep it fixed until KeyOff resets that instance’s stage to 0 and triggers its hit. Check the preview’s `keyoff` target and value. To keep the stage unchanged in an older two-parameter design, supply the optional `phase_parameter` GUID for a separate local three-label parameter with initial index 1 and release index 2. Each nested stage accepts one active instance with stealing disabled. The charge plays once while an empty timeline waits. A nested hit timeline preserves the trim and fade. A completed stage can play again. Enforce once per round in game logic.
+
+## Edit or delete a saved FMOD event
+
+Stop the event and resolve pending project changes first. Use one operation in `draft_fmod_operation_plan` per confirmation. Replace the sample GUID with the actual event GUID.
+
+```json
+[{"type":"edit_event","event":"{00000000-0000-0000-0000-000000000001}","changes":{"volume":-6,"note":"UI"}}]
+```
+
+Combine name, note, master volume and pitch, folder and output GUIDs, or banks in one edit. The banks array replaces all assignments. An empty array clears them. For an instrument edit, add its GUID as `instrument` beside `event` and use instrument fields such as start, length or volume. To remove the entire event, use `delete_event` with only the event GUID and no changes. This leaves source audio files in place.
+
+Run `validate_fmod_operation_plan` with `check_fmod=true`. Review the target, field changes or deletion scope and incoming references with the user. After approval, call `apply_fmod_operation_plan` with the original draft, exact `confirm_project_path`, reviewed `required_scope` as `authorization_scope`, and `dry_run=true`, `ack_metadata_changes=true`, `ack_no_transaction=true`. Repeat with `dry_run=false` and `confirmation.token` as `token`. Review changes before saving separately. If interrupted, inspect Studio and the snapshot before retrying. There is no automatic rollback.

@@ -308,8 +308,10 @@ def verify_container_readback(adapter, plan, created_refs, operation_results, au
                         prop(child, 'position', child_op.data['position_seconds'])
                     if 'length_seconds' in child_op.data:
                         prop(child, 'length', child_op.data['length_seconds'])
-            many(timeline, 'modules', [ref('op:' + op.id) for op in ops
-                if op.type in {'add_timeline_multi_instrument', 'add_timeline_event_instrument', 'add_timeline_programmer_sound'} and op.data['event'] == event_ref])
+            # Existing marker hosts retain their modules, bound independently by the preview digest.
+            if event_ref in new_events or not event_marker_tracks:
+                many(timeline, 'modules', [ref('op:' + op.id) for op in ops
+                    if op.type in {'add_timeline_multi_instrument', 'add_timeline_event_instrument', 'add_timeline_programmer_sound'} and op.data['event'] == event_ref])
         from batchweaponiser.fmod.fmod_fade_curves import verify_this_plan_fade_journal_in_container_graphs
         verify_this_plan_fade_journal_in_container_graphs(
             plan=plan, created_refs=created_refs, operation_results=operation_results,

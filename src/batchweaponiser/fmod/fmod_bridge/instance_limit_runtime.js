@@ -31,8 +31,8 @@ function createInstanceLimitRuntimeUnchecked(suppliedScope, suppliedContract, en
     var request=contract.request;
     keys(request,["event","mixer","value","expected_current","expected_event_graph_sha256"]);
     var event=guid(request.event),masterId=guid(request.mixer);
-    if(event===masterId||request.value!==1||integer(request.expected_current)<1||request.expected_current>65||
-            contract.no_op!==(request.expected_current===1)||request.expected_event_graph_sha256!==contract.before_event_graph_sha256)
+    if(event===masterId||[1,2,4].indexOf(request.value)<0||integer(request.expected_current)<1||request.expected_current>65||
+            contract.no_op!==(request.expected_current===request.value)||request.expected_event_graph_sha256!==contract.before_event_graph_sha256)
         fail("Physical request value/current/full graph contract differs");
     identity(contract.project_identity);
     if(Object.prototype.hasOwnProperty.call(contract,"physical_state_sha256")){
@@ -128,9 +128,9 @@ function createInstanceLimitRuntimeUnchecked(suppliedScope, suppliedContract, en
         fail("Physical contract selected owner differs from reciprocal census");
     var old=before.census.nodes.filter(function(n){return n.id===masterId;})[0].properties;
     if(old.maxInstances!==request.expected_current||integer(old.instanceStealing)>2147483647)fail("Physical original fields differ");
-    projected.census.nodes.filter(function(n){return n.id===masterId;})[0].properties.maxInstances=1;
-    var physical=projected.graph.nodes.filter(function(n){return n.id===masterId;})[0];physical.properties.maxInstances=1;
-    if(Object.prototype.hasOwnProperty.call(physical,"maxInstances"))physical.maxInstances=1;
+    projected.census.nodes.filter(function(n){return n.id===masterId;})[0].properties.maxInstances=request.value;
+    var physical=projected.graph.nodes.filter(function(n){return n.id===masterId;})[0];physical.properties.maxInstances=request.value;
+    if(Object.prototype.hasOwnProperty.call(physical,"maxInstances"))physical.maxInstances=request.value;
     if(!same(projected,after))fail("Physical expected delta includes unreviewed changes");
     function fence(stage){phase=stage;phases.push(stage);env.fence(stage);
         if(!same(identity(env.identity()),contract.project_identity))fail("Original physical project/runtime identity changed");}
@@ -224,13 +224,13 @@ function createInstanceLimitRuntimeUnchecked(suppliedScope, suppliedContract, en
                 var master=objects(before);
                 if(contract.no_op){var again=read("forward_noop");if(!same(again,before))fail("Physical no-op state changed");completed=true;return {changed:false,journal:null,observation:again,native_qualified:false};}
                 phase="journal";journal={kind:"physical_instance_limit",operation_id:operationId,id:masterId,
-                    event:event,property:"maxInstances",before:request.expected_current,written:1,
+                    event:event,property:"maxInstances",before:request.expected_current,written:request.value,
                     instance_stealing_raw:old.instanceStealing,contract_sha256:contract.contract_sha256};
                 env.record(clone(journal));
                 // A journal callback can read SDK/host state. Repeat the COMPLETE
                 // state and endpoints after it, before the actual setter.
                 if(!same(read("forward_imminent"),before))fail("Physical state changed while recording journal");
-                master=objects(before);phase="forward_setter";writesMayHaveApplied=true;master.maxInstances=1;
+                master=objects(before);phase="forward_setter";writesMayHaveApplied=true;master.maxInstances=request.value;
                 current=read("forward_after");if(!same(current,after))fail("Physical setter changed unreviewed state or did not take");
                 objects(after);if(!same(read("forward_final"),after))fail("Physical final state changed");
                 completed=true;return {changed:true,journal:clone(journal),observation:current,native_qualified:false};

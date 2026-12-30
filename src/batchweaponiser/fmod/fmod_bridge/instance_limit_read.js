@@ -41,6 +41,10 @@ function readEventInstanceLimitCensus(ref, cap, nonce) {
     }
     function path(object) {
         identity();
+        // Non-addressable track and mixer nodes in 2.03.09 have no getPath.
+        // Use the same live GUID fallback as the independent graph reader.
+        if(object.getPath===undefined && ["MasterTrack","EventMixer"].indexOf(object.entity)>=0)
+            return guid(object.id);
         if(typeof object.getPath!=="function")throw Error("physical census path method is unavailable");
         var value=object.getPath();identity();
         if(value===null || value===undefined)return guid(object.id);

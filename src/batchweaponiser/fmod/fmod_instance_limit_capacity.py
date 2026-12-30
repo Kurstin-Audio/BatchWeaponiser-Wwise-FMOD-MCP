@@ -137,7 +137,7 @@ def planned_instance_limit_capacity(contract,state):
     array_bytes=2+OBSERVATIONS*row_bytes+OBSERVATIONS-1
     journal=dict(kind='physical_instance_limit',operation_id='o'*128,
         id=contract['request']['mixer'],event=contract['request']['event'],property='maxInstances',
-        before=contract['request']['expected_current'],written=1,
+        before=contract['request']['expected_current'],written=contract['request']['value'],
         instance_stealing_raw=contract['owner']['instance_stealing_raw'],contract_sha256=contract['contract_sha256'])
     result=dict(restored=True,inverse_applied=True,changed=True,journal=journal,
         observation=max((contract['before'],contract['expected_after']),key=_measure),native_qualified=False)

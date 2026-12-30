@@ -18,16 +18,14 @@ observed memberships are required for readback. Implicit companions
 such as transitionTimeline or quantizationInterval are not invented
 as required factory results.
 
-This path is limited to this-plan new Events and this-plan new marker
-objects. Live Studio admission stays closed. Public tool count is
-unchanged.
+Marker objects must be new. An existing Event requires an explicit GUID grant.
 """
 from __future__ import annotations
 
 from math import isfinite
 from typing import Any
 
-from batchweaponiser.fmod.fmod_plan import is_operation_ref, is_safe_fmod_name
+from batchweaponiser.fmod.fmod_plan import is_operation_ref, is_safe_fmod_name, is_plan_ref
 from batchweaponiser.fmod.fmod_project_identity import same_bound_project
 
 CREATE_MARKER_TRACK = "create_marker_track"
@@ -85,6 +83,10 @@ def official_loop_mode(value: Any) -> tuple[int | None, list[str]]:
     return None, ["loop_mode must be official project.regionLoopMode None, Looping, or Magnet (0, 1, or 2)"]
 
 
+def existing_marker_host(ref: Any) -> bool:
+    return is_plan_ref(ref) and ref.startswith("{")
+
+
 def validate_marker_fields(op_type: str, data: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     allowed = _ALLOWED[op_type]
@@ -93,8 +95,8 @@ def validate_marker_fields(op_type: str, data: dict[str, Any]) -> list[str]:
         errors.append(op_type + " has unknown fields: " + ", ".join(sorted(map(str, extra))))
     if op_type == CREATE_MARKER_TRACK:
         event = data.get("event")
-        if not isinstance(event, str) or not is_operation_ref(event):
-            errors.append("event must be an exact prior create_event operation, not an existing object")
+        if not (is_operation_ref(event) or existing_marker_host(event)):
+            errors.append("event must be a prior create_event operation or an authorized Event GUID")
         return errors
     track = data.get("track")
     if not isinstance(track, str) or not is_operation_ref(track):
@@ -146,7 +148,37 @@ def _same_number(actual: Any, expected: Any, label: str) -> None:
         raise ValueError(label + " does not match the official factory argument")
 
 
-def verify_marker_readback(adapter, plan, created_refs, operation_results, identity):
+def _host_digest(graph, event_id, tracks=(), markers=(), conditions=()):
+    """Exclude only receipted additions to the two existing parent memberships."""
+    from batchweaponiser.fmod.fmod_path_preservation import digest
+
+    nodes = graph["node_by_id"]
+    event = nodes.get(event_id, {})
+    timeline = _one_id(event, "timeline", graph["edges"])
+    if (event.get("entity") != "Event" or nodes.get(timeline, {}).get("entity") != "Timeline"
+            or _one_id(nodes[timeline], "event", graph["edges"]) != event_id):
+        raise ValueError("Existing marker host must be a live Event with its own Timeline")
+    new_ids = set(tracks) | set(markers) | set(conditions)
+    additions = {(event_id, "markerTracks", item) for item in tracks}
+    additions.update((timeline, "markers", item) for item in markers)
+    edges = [(e["source"], e["relationship"], e["target"]) for e in graph["edges"]
+             if e["source"] not in new_ids]
+    if not additions.issubset(edges):
+        raise ValueError("Marker parent membership incomplete")
+    return digest({"nodes": {key: value for key, value in nodes.items() if key not in new_ids},
+                   "relations": [edge for edge in edges if edge not in additions]})
+
+
+def bind_marker_hosts(adapter, plan, identity):
+    from batchweaponiser.fmod.fmod_container_graph import read_bounded_container_graph
+
+    hosts = {op.data["event"] for op in plan.operations if op.enabled and op.type == CREATE_MARKER_TRACK
+             and existing_marker_host(op.data.get("event"))}
+    return {host: _host_digest(read_bounded_container_graph(adapter, host, identity), host)
+            for host in sorted(hosts)}
+
+
+def verify_marker_readback(adapter, plan, created_refs, operation_results, identity, *, hosts=None):
     """Confirm official marker factories and observed memberships."""
     result = {"passed": False, "problems": []}
     try:
@@ -174,7 +206,7 @@ def verify_marker_readback(adapter, plan, created_refs, operation_results, ident
             return created_id
 
         def load(event_ref):
-            event_id = created_refs.get(event_ref)
+            event_id = event_ref if existing_marker_host(event_ref) else created_refs.get(event_ref)
             if not event_id:
                 raise ValueError("marker Event ref is missing")
             graph = graph_for(event_id)
@@ -257,6 +289,14 @@ def verify_marker_readback(adapter, plan, created_refs, operation_results, ident
                 dest = nodes.get(dest_id)
                 if not dest or dest.get("entity") not in DESTINATION_ENTITIES:
                     raise ValueError(entity + " destination entity is not NamedMarker or LoopRegion")
+        for host, baseline in (hosts or {}).items():
+            tracks = {"op:" + op.id for op in ops if op.type == CREATE_MARKER_TRACK and op.data["event"] == host}
+            markers = {"op:" + op.id for op in ops if op.data.get("track") in tracks}
+            conditions = {"op:" + op.id for op in plan.operations if op.enabled
+                          and op.type == "add_parameter_condition" and op.data.get("triggerable") in markers}
+            if baseline != _host_digest(graph_for(host), host, [created_refs[r] for r in tracks],
+                                        [created_refs[r] for r in markers], [created_refs[r] for r in conditions]):
+                raise ValueError("Existing Event content changed outside the authorized marker additions")
         result["passed"] = True
     except Exception as exc:
         result["problems"].append(str(exc))

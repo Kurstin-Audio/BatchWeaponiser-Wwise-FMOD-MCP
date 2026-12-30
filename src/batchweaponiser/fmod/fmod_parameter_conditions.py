@@ -127,9 +127,10 @@ def validate_parameter_condition_fields(data: dict[str, Any], prior_refs: set[st
     event = data.get("event")
     triggerable = data.get("triggerable")
     parameter = data.get("parameter")
-    if not isinstance(event, str) or not is_operation_ref(event):
-        errors.append("add_parameter_condition event must be this plan's create_event")
-    elif prior_refs is not None and event not in prior_refs:
+    from batchweaponiser.fmod.fmod_marker_tracks import existing_marker_host
+    if not (existing_marker_host(event) or is_operation_ref(event)):
+        errors.append("add_parameter_condition event must be this plan's create_event or an authorized GUID")
+    elif is_operation_ref(event) and prior_refs is not None and event not in prior_refs:
         errors.append("event refers to an operation that has not created an object yet: " + event)
     if not isinstance(triggerable, str) or not is_operation_ref(triggerable):
         errors.append("add_parameter_condition triggerable must be this plan's official example Triggerable")
@@ -205,7 +206,15 @@ def validate_parameter_condition_plan(plan: Any) -> list[str]:
                 "budget of " + str(MAX_PARAMETER_CONDITION_OPERATIONS_PER_EVENT)
             )
         event_op = by_id.get(event)
-        if event_op is None or event_op.type != "create_event":
+        from batchweaponiser.fmod.fmod_marker_tracks import existing_marker_host
+        if existing_marker_host(event):
+            trigger = by_id.get(op.data.get("triggerable"))
+            track = by_id.get(trigger.data.get("track")) if trigger else None
+            if (not trigger or trigger.type not in {"add_transition_marker", "add_transition_region"}
+                    or not track or track.type != "create_marker_track" or track.data.get("event") != event
+                    or not is_official_parameter_preset_path(op.data.get("parameter"))):
+                errors.append("existing Event conditions require a same-Event new transition and authorized ParameterPreset")
+        elif event_op is None or event_op.type != "create_event":
             errors.append("add_parameter_condition event must be this plan's create_event")
             continue
         errors.extend(_validate_plan_owners(op, by_id, event))
@@ -628,6 +637,9 @@ def official_apply_proved_parameter_condition(adapter, op, data, *, expected_ide
         "owner_id": owner_id, "owner_entity": owner_entity,
         "parameter_path": parameter_path,
     })
+    from batchweaponiser.fmod.fmod_marker_tracks import existing_marker_host
+    existing_host = existing_marker_host(op.data.get("event"))
+    expected["existing_host"] = existing_host
     plan_min = data.get("min")
     plan_max = data.get("max")
     labeled = surface in {
@@ -664,12 +676,25 @@ def official_apply_proved_parameter_condition(adapter, op, data, *, expected_ide
         official_call_js = (
             "expected.owner_entity+'.addParameterCondition(studio.project.lookup(parameterPath), parameter.parameter.minimum, parameter.parameter.maximum)'"
         )
+    if existing_host and not labeled:
+        # Existing timelines use distinct subranges of one preset for segment changes.
+        expected.update(condition_min=plan_min, condition_max=plan_max)
+        range_js = (
+            "var min=expected.condition_min,max=expected.condition_max;"
+            "if(![min,max,gp.minimum,gp.maximum].every(function(v){return typeof v==='number'&&isFinite(v);})"
+            "||min>max||min<gp.minimum||max>gp.maximum) throw new Error('TRANSITION_RANGE_OUTSIDE_PARAMETER');"
+        )
+        official_call_js = "expected.owner_entity+'.addParameterCondition(parameter, min, max)'"
     script = (
         "(function(){" + _identity_preamble(expected) +
         "var ev=studio.project.lookup(expected.event_id);"
         "if(!ev||!ev.isValid||String(ev.entity)!=='Event') throw new Error('HOST_EVENT_MISMATCH:'+String(expected.event_id||'')+':'+(ev?String(ev.entity)+':'+String(ev.isValid):'null'));"
         "var owner=studio.project.lookup(expected.owner_id);"
         "if(!owner||!owner.isValid||String(owner.entity)!==expected.owner_entity) throw new Error('TRIGGERABLE_MISSING:'+String(expected.owner_entity||'')+':'+(owner?String(owner.entity)+':'+String(owner.isValid):'null'));"
+        "if(expected.existing_host&&"
+        "(!owner.timeline||!ev.timeline||String(owner.timeline.id)!==String(ev.timeline.id)||"
+        "!owner.markerTrack||!owner.markerTrack.event||String(owner.markerTrack.event.id)!==String(ev.id)))"
+        " throw new Error('TRANSITION_HOST_MISMATCH');"
         "if(typeof owner.addParameterCondition!=='function') throw new Error('ADD_PARAMETER_CONDITION_NOT_A_FUNCTION');"
         "var parameter=studio.project.lookup(expected.parameter_path);"
         "if(!parameter||!parameter.isValid||String(parameter.entity)!=='ParameterPreset')"

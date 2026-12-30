@@ -8,7 +8,7 @@ import os
 import threading
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 from pydantic import StrictBool
@@ -219,7 +219,7 @@ def refuse_non_wwise_apply_operation_plan(target: str, *, dry_run: bool) -> dict
 
 mcp = LocalMCPServer(
     "BatchWeaponiser",
-    version="1.0.0rc2",
+    version="1.0.0rc3",
     instructions=(
         "Use this when the user wants to preview or apply changes to an audio "
         "authoring project: Wwise over WAAPI, or FMOD Studio over its scripting "
@@ -448,6 +448,44 @@ def save_audio_template(
             snapshot = applicator.create_snapshot(source_path) if include_snapshot else None
             template = store.save(name, source_path, description, snapshot)
         return ok(template=template)
+    except Exception as exc:
+        return error(exc)
+
+
+@threaded_tool(
+    title="Discover native object fields and edit recipes",
+    description="Omit refs for offline capabilities, examples and advanced plan inputs. Supply 1–100 "
+                "object paths or IDs for live values and relationships. Optional fields select native names "
+                "without @. Observed fields may be read-only. Use draft_native_edits next.",
+    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+    structured_output=True,
+)
+def inspect_native_objects(target: Literal["wwise", "fmod"], refs: list[str] | None = None,
+                           fields: list[str] | None = None) -> dict[str, Any]:
+    try:
+        from . import native_edits
+        service = None if refs is None else (get_waapi() if target == "wwise" else get_fmod_adapter())
+        return ok(**native_edits.inspect(target, refs, fields, service))
+    except Exception as exc:
+        return error(exc)
+
+
+@threaded_tool(
+    title="Draft native object edits in batches",
+    description="Read-only. Supply edits [{refs:[id,...], changes:{field:value,...}}] or "
+                "[{create:type,parent:path,name:text}]. Wwise supports native fields, name, parent and "
+                "optional references:[field]. FMOD uses Event refs by default. Add event:ownerGUID for "
+                "instrument timeline or graph edits. Use inspect_native_objects for examples. Returns one "
+                "Wwise plan or independent FMOD plans. Validate each before separate approval and Apply.",
+    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+    structured_output=True,
+)
+def draft_native_edits(target: Literal["wwise", "fmod"], request: str,
+                       edits: list[dict[str, Any]]) -> dict[str, Any]:
+    try:
+        from . import native_edits
+        service = get_waapi() if target == "wwise" else get_fmod_adapter()
+        return ok(**native_edits.draft(target, request, edits, service))
     except Exception as exc:
         return error(exc)
 
@@ -722,6 +760,22 @@ def validate_operation_plan(plan: dict[str, Any], check_wwise: bool = True) -> d
     title="Draft FMOD operation plan",
     description=(
         "Use this to turn explicit private FMOD operations into a pure preview. "
+        "Use one add_parameter_event_instrument with event, track, parameter (existing page), "
+        "target_event, integer parameter_value and expected_event_graph_sha256. For set_command_enabled, "
+        "supply event, command, target_parameter, expected_target_value, expected_probability, "
+        "expected_enabled_flag, enabled and expected_event_graph_sha256. To restore, include "
+        "restore_probability and restore_enabled_flag. Use lowercase GUIDs. Live validation shows required_scope. "
+        "Edit a direct Timeline SingleSound start or length in seconds using scoped set_property. "
+        "For an existing Event, pass one edit_event with event GUID and changes (name, note, "
+        "volume/pitch on master, folder/output GUID, banks as the complete desired GUID list). "
+        "With instrument GUID use volume, pitch, start, length, looping, isCutoff or triggerProbability "
+        "and triggerProbabilityEnabled. To delete the whole Event pass delete_event and event GUID. "
+        "Review the current path, before/after and inbound references with live validation. "
+        "Isolated nest_stage_pairs takes event and stage_parameter GUIDs. KeyOff resets "
+        "that local stage to 0. Optional phase_parameter selects legacy two-parameter mode. "
+        "It replaces one charge/hit pair per track with a nested, one-instance stage "
+        "and a nested timed hit. Validate live, then independently authorize the exact "
+        "event and ordered replace_sounds GUID list via authorization_scope. "
         "Optional template_definition/template_bindings expand a data-only recipe; "
         "or use template_name with expected_template_sha256 to pin a stored revision. "
         "pass operations=[] in that mode. Recipes never include permissions or tokens. "
@@ -762,7 +816,10 @@ def validate_operation_plan(plan: dict[str, Any], check_wwise: bool = True) -> d
         "create_marker_track, add_named_marker, add_loop_region, add_sustain_point, "
         "add_transition_marker and add_transition_region use official Event.addMarkerTrack() and "
         "MarkerTrack.addNamedMarker/addRegion/addSustainPoint/addTransitionMarker/addTransitionRegion "
-        "on this plan's new Event; positions must be finite and at least 0, lengths positive, "
+        "on a new Event or an existing Event GUID listed in existing_objects and create_under "
+        "with MarkerTrack permission. Tracks, markers and destinations must be new in this plan. "
+        "Existing Event conditions require a new transition and an authorized parameter:/ preset. "
+        "Positions must be finite and at least 0, lengths positive, "
         "loopMode the official project.regionLoopMode enum, and transition destinations a this-plan "
         "NamedMarker or LoopRegion. They do not invent automation point ranges or Wwise Switch containers. "
         "add_automation_track, add_automator and add_automation_curve use official "
@@ -791,7 +848,7 @@ def validate_operation_plan(plan: dict[str, Any], check_wwise: bool = True) -> d
         "SidechainModulator.relationships.sidechains to a this-plan model.Sidechain "
         "effect; existing project Sidechain effects are never bind or delete targets. "
         "add_parameter_condition uses official Triggerable.addParameterCondition("
-        "parameter, min, max) on this plan's new Event only, with official example "
+        "parameter, min, max) on new Events or new transitions of explicitly scoped existing Events, with official example "
         "owners LoopRegion, TransitionMarker, TransitionRegion, SingleSound, or a "
         "parameter-sheet SingleSound, and an official project ParameterPreset path "
         "(parameter:/). Event.addGameParameter / ParameterProxy attachment is a "
@@ -944,6 +1001,23 @@ def draft_fmod_operation_plan(
     template_event_routes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     try:
+        from . import fmod_event_changes
+        if fmod_event_changes.accepts(operations):
+            if any(x is not None for x in (template_definition, template_bindings, template_name,
+                    expected_template_sha256, source_sync, source_sync_authorization_scope,
+                    template_bindings_batch, template_event_routes)):
+                raise ValueError("Use one raw Event change without templates or source sync")
+            return fmod_event_changes.draft(request, operations)
+        from .fmod_stage_pairs import draft_pairs, has_pairs
+        from .fmod_existing_edits import has_edits, draft_edit
+        if has_edits(operations) or has_pairs(operations):
+            if any(x is not None for x in (template_definition, template_bindings, template_name,
+                    expected_template_sha256, source_sync, source_sync_authorization_scope,
+                    template_bindings_batch, template_event_routes)):
+                raise ValueError("nest_stage_pairs requires one isolated raw operation")
+            if has_edits(operations):
+                return draft_edit(request, operations)
+            return draft_pairs(request, operations)
         if source_sync is not None:
             if operations or any(value is not None for value in (template_definition, template_bindings, template_name, expected_template_sha256, template_bindings_batch, template_event_routes)):
                 raise ValueError("source_sync analysis cannot be mixed with raw operations or templates")
@@ -1235,6 +1309,8 @@ def draft_fmod_parameter_selector(
 @threaded_tool(
     title="Validate FMOD operation plan",
     description=(
+        "For nest_stage_pairs, live validation lists sounds to replace. "
+        "Authorization is exactly {event, replace_sounds} and is required at Apply. "
         "Use this after drafting an FMOD plan. Offline checks are always run; "
         "check_fmod optionally resolves live objects and reads clean/bridge state. "
         "This tool never opens a plan session or writes to Studio."
@@ -1252,6 +1328,22 @@ def validate_fmod_operation_plan(
     path_authorization_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     try:
+        from .fmod_existing_edits import is_edit, validate_edit
+        if is_edit(plan):
+            if path_authorization_scope is not None:
+                raise ValueError("Existing Event edits do not accept path permissions")
+            return validate_edit(plan, get_fmod_adapter() if check_fmod else None, authorization_scope)
+        from . import fmod_event_changes
+        if fmod_event_changes.matches(plan):
+            if path_authorization_scope is not None:
+                raise ValueError("Use only the Event change scope")
+            return fmod_event_changes.validate(plan, get_fmod_adapter() if check_fmod else None,
+                                               authorization_scope)
+        from .fmod_stage_pairs import is_pairs_plan, validate_pairs
+        if is_pairs_plan(plan):
+            if path_authorization_scope is not None:
+                raise ValueError("Stage conversion does not accept path permissions")
+            return validate_pairs(plan, get_fmod_adapter() if check_fmod else None, authorization_scope)
         from batchweaponiser.fmod.fmod_parameter_selector import (
             validate_authorization_scope, validate_selector_semantics, validate_selector_live,
         )
@@ -1269,7 +1361,7 @@ def validate_fmod_operation_plan(
             data=supplied.to_dict();data.update(status='validated',errors=[],warnings=[],
                 authorization_scope=bound['authorization_scope'],instance_limit_execution=bound,
                 fmod_preview=preview_summary(supplied),public_execution_qualified=False,
-                apply_supported=False,live_validation_required=bound['live_validation_required'])
+                apply_supported=check_fmod,live_validation_required=bound['live_validation_required'])
             return data
         from batchweaponiser.fmod.fmod_event_reference_plan import has_event_reference_operation, validate_event_reference_operation_plan
         if has_event_reference_operation(supplied):
@@ -1341,8 +1433,14 @@ def validate_fmod_operation_plan(
 @threaded_tool(
     title="Preview or apply an FMOD operation plan",
     description=(
-        "Use this only for target='fmod'. Physical maxInstances public Apply (including dry-run Token minting) "
-        "is currently refused pending Metadata/lease/durable report integration; "
+        "For edit_event and delete_event show required_scope to the user, including inbound references. "
+        "After confirmation pass that exact authorization_scope, both acknowledgements, and the original "
+        "draft to mint a one-use token in dry-run. Apply with the same inputs plus token and dry_run=false. "
+        "Save remains a separate operation. "
+        "For isolated nest_stage_pairs, review the live replacement scope and supply "
+        "authorization_scope={event, replace_sounds}. One instance per new stage, no Save. "
+        "Use this only for target='fmod'. Use set_event_max_voices alone with an exact existing Event and "
+        "EventMixerMaster scope, current value, full graph hash and target 1, 2 or 4; "
         "legacy Event.maxVoices/scalar plans never imply EventMixerMaster authority. "
         "It defaults to dry-run, validates the "
         "live saved/clean project, and mints a one-time Apply token only after "
@@ -1382,6 +1480,24 @@ def apply_fmod_operation_plan(
     from batchweaponiser.mcp.fmod_apply_tools import FmodApplyRefused, run_fmod_apply
 
     try:
+        from .fmod_existing_edits import is_edit, apply_edit
+        if is_edit(plan):
+            if path_authorization_scope is not None or ack_external_path_changes or abort_after_successful_readback:
+                raise ValueError("Existing Event edits do not accept path permissions or test abort")
+            return apply_edit(get_fmod_adapter(), plan, confirm_project_path, authorization_scope,
+                              dry_run, ack_metadata_changes, ack_no_transaction, token)
+        from . import fmod_event_changes
+        if fmod_event_changes.matches(plan):
+            if path_authorization_scope is not None or ack_external_path_changes or abort_after_successful_readback:
+                raise ValueError("Event changes do not accept unrelated path permissions or test abort")
+            return fmod_event_changes.apply_change(get_fmod_adapter(), plan, confirm_project_path,
+                authorization_scope, dry_run, ack_metadata_changes, ack_no_transaction, token)
+        from .fmod_stage_pairs import is_pairs_plan, apply_pairs
+        if is_pairs_plan(plan):
+            if path_authorization_scope is not None or ack_external_path_changes or abort_after_successful_readback:
+                raise ValueError("Stage conversion does not accept path permissions or test abort")
+            return apply_pairs(get_fmod_adapter(), plan, confirm_project_path, authorization_scope,
+                               dry_run, ack_metadata_changes, ack_no_transaction, token)
         return run_fmod_apply(
             get_fmod_adapter(),
             plan=plan,
@@ -2247,8 +2363,8 @@ def list_fmod_operation_types() -> dict[str, Any]:
         adapter = get_fmod_adapter()
         return ok(
             target="fmod",
-            plannable=sorted(adapter.plannable_operations),
-            supported=sorted(adapter.supported_operations),
+            plannable=sorted(set(adapter.plannable_operations) | {"edit_event", "delete_event", "nest_stage_pairs", "add_parameter_event_instrument", "set_command_enabled"}),
+            supported=sorted(set(adapter.supported_operations) | {"edit_event", "delete_event", "nest_stage_pairs", "add_parameter_event_instrument", "set_command_enabled"}),
             unsupported=sorted(adapter.unsupported_operations),
             capabilities=sorted(item.value for item in adapter.capabilities),
             note=(

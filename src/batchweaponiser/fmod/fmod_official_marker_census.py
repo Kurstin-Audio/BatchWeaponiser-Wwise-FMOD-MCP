@@ -776,14 +776,19 @@ def merge_official_marker_census_shards(shards: list[Mapping[str, Any]]) -> dict
             merged["destination_marker_model_available"] = data.get("destination_marker_model_available")
         if type(data.get("problems")) is list:
             merged["problems"].extend(item for item in data["problems"] if type(item) is str)
-        documents = _as_mapping(data.get("documents")) or {}
-        merged["documents"].update(documents)
-        types = _as_mapping(data.get("types")) or {}
-        merged["types"].update(types)
-        if data.get("project_file_path"):
-            merged["project_file_path"] = data.get("project_file_path")
-        if data.get("workspace_id"):
-            merged["workspace_id"] = data.get("workspace_id")
+        for section in ("documents", "types"):
+            for key, value in (_as_mapping(data.get(section)) or {}).items():
+                if key in merged[section] and merged[section][key] != value:
+                    merged["official_reader"] = False
+                    merged["problems"].append("marker census shard evidence changed")
+                merged[section][key] = value
+        for field in ("project_file_path", "workspace_id"):
+            value = data.get(field)
+            if merged[field] is not None and merged[field] != value:
+                merged["official_reader"] = False
+                merged["problems"].append("marker census shard identity changed")
+            if value:
+                merged[field] = value
     merged["problems"] = list(dict.fromkeys(merged["problems"]))
     return merged
 

@@ -11,9 +11,21 @@ BatchWeaponiser 是面向游戏音频制作的本地 MCP 服务。你可以让�
 | Audiokinetic Wwise via WAAPI | Object trees and queries / 对象树与查询 | Properties, event hierarchies, random weights and SoundBanks / 属性、事件层级、随机权重与 SoundBank |
 | FMOD Studio via Script Server | Events, banks, buses and parameters / 事件、音频库、总线与参数 | Event folders, audio imports and routing / 事件文件夹、音频导入与路由 |
 
+## Native editing · 原生编辑
+
+This source candidate includes 62 tools and FMOD Studio Bridge 1.11.0.
+See the [bilingual guide](docs/native-edits.md) for batch edits, routing and timeline changes.
+Run `check_fmod_bridge` before editing. If versions differ, preview `upgrade_fmod_bridge` and review the proposed changes.
+
+本源码候选版包含 62 个工具和 FMOD Studio Bridge 1.11.0。[双语指南](docs/native-edits.md) 介绍批量编辑、路由和时间轴操作。旧工程请先运行 `check_fmod_bridge`，如版本不匹配，先预览 `upgrade_fmod_bridge` 并核对改动。
+
 ## Quick start · 快速开始
 
-**1.0.0rc2** · Python 3.10+ · Windows PowerShell · Local stdio
+**Ask your agent to set it up.** Try “Install this repository in a virtual environment, configure my MCP client for local stdio, then call `inspect_native_objects` with only `target` set to `wwise` or `fmod`. Show me the available edits without changing a project.”
+
+**推荐让 Agent 帮你配置。** 可以直接说“请用虚拟环境安装这个仓库，帮我配置本地 stdio MCP 客户端。只传 `target` 为 `wwise` 或 `fmod` 调用 `inspect_native_objects`，列出可编辑内容，先不要改工程。”
+
+**1.0.0rc3** · Python 3.10+ · Windows PowerShell · Local stdio
 
 From the source root, run these commands. 在源码根目录执行以下命令。
 

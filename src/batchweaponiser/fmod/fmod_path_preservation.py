@@ -46,6 +46,19 @@ def normalize_preservation_graph(payload: dict[str, Any], *, reader_sha256: str,
             raise ValueError("preservation graph has duplicate IDs or missing roots")
         def scalar(value: Any) -> bool:
             return value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value))
+        optional_unset = {
+            "MasterEventFolder": ["name"],
+            "Workspace": ["builtBanksEncryptionKey", "builtBanksOutputDirectory"],
+            "WorkspaceChangelist": ["filesOnHold", "filesExplicitlyLocked"],
+            "ProjectSettings": ["openWindows", "windowLayout"],
+            "SnapshotList": ["name"],
+            "SingleSound": ["name"],
+            "MasterAssetFolder": ["dawProjectSourceDirectory", "assetPath", "assetDirectory"],
+            "MasterTagFolder": ["name"],
+            "EventSound": ["name"],
+            "CommandSound": ["name"],
+            "GameParameter": ["enumerationLabels", "initialValue"]
+        }
         binary_bytes = 0
         def binary(value: Any) -> bool:
             nonlocal binary_bytes
@@ -68,6 +81,7 @@ def normalize_preservation_graph(payload: dict[str, Any], *, reader_sha256: str,
                 raise ValueError("preservation maps are unreadable")
             for key, value in props.items():
                 if (not isinstance(key, str) or not key or not (scalar(value) or binary(value)
+                        or ((key == "note" or key in optional_unset.get(row["entity"], ())) and value == {"$type": "Undefined"})
                         or (isinstance(value, list) and len(value) <= 4096 and all(scalar(v) for v in value)))):
                     raise ValueError("unsupported preservation property")
             for key, relation in relations.items():

@@ -1,1 +1,1 @@
-include docs/tutorial.md docs/tutorial.zh-CN.md
+include docs/tutorial.md docs/tutorial.zh-CN.md docs/native-edits.md

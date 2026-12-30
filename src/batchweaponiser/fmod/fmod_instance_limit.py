@@ -32,8 +32,8 @@ def validate_instance_limit_request(data):
         raise ValueError('Instance limit requires only exact Event/mixer/value/current/full graph hash')
     if _guid(data['event'])==_guid(data['mixer']):
         raise ValueError('Instance limit Event and physical mixer must be distinct')
-    if type(data['value']) is not int or data['value']!=1:
-        raise ValueError('Only explicit physical maxInstances=1 is supported')
+    if type(data['value']) is not int or data['value'] not in (1, 2, 4):
+        raise ValueError('Only explicit physical maxInstances values 1, 2 and 4 are supported')
     _raw_limit(data['expected_current'])
     if type(data['expected_event_graph_sha256']) is not str or not re.fullmatch('[0-9a-f]{64}',data['expected_event_graph_sha256']):
         raise ValueError('Instance limit requires the full original graph SHA256')
@@ -129,8 +129,8 @@ def require_instance_limit_scope(data,scope):
 def project_instance_limit(graph,data):
     validate_instance_limit_graph(graph,data);after=deepcopy(graph)
     node=next(row for row in after['nodes'] if row['id']==data['mixer'])
-    node['properties']['maxInstances']=1
-    if 'maxInstances' in node:node['maxInstances']=1
+    node['properties']['maxInstances']=data['value']
+    if 'maxInstances' in node:node['maxInstances']=data['value']
     after['graph_sha256']=hashlib.sha256(_json(graph_core(after)).encode('ascii')).hexdigest()
     return after
 
@@ -148,5 +148,5 @@ def verify_instance_limit_delta(before,after,data):
             expected_graph=expected,after_graph=deepcopy(after),cause_type=type(exc).__name__,
             cause_details=deepcopy(getattr(exc,'details',None)))
         raise error from exc
-    return dict(physical_delta_verified=True,changed=data['expected_current']!=1,
+    return dict(physical_delta_verified=True,changed=data['expected_current']!=data['value'],
         native_qualified=False,external_consumers_verified=False)

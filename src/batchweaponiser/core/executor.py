@@ -653,6 +653,12 @@ class OperationExecutor:
     def _validate_against_wwise(self, op: Operation, planned_paths: set[str] | None = None) -> None:
         planned_paths = planned_paths or set()
         data = op.data
+        if op.type in {"set_property", "set_reference"} and "native_previous" in data:
+            from batchweaponiser.wwise.native_fields import check_previous
+            try:
+                check_previous(self.waapi, data)
+            except Exception as exc:
+                self._add_error(op, str(exc))
         if op.type in {"create_object", "create_event"}:
             parent = data.get("parent") or data.get("event_parent")
             if parent and not self._object_exists_or_planned(parent, planned_paths):
@@ -840,11 +846,15 @@ class OperationExecutor:
 
     def _apply_set_property(self, op: Operation) -> OperationResult:
         data = op.data
+        from batchweaponiser.wwise.native_fields import check_previous
+        check_previous(self.waapi, data)
         result = self.waapi.set_property(data["target"], data["property"], data["value"])
         return OperationResult(op.id, True, f"Set {data['property']} on {data['target']}", details=result)
 
     def _apply_set_reference(self, op: Operation) -> OperationResult:
         data = op.data
+        from batchweaponiser.wwise.native_fields import check_previous
+        check_previous(self.waapi, data)
         result = self.waapi.set_reference(data["target"], data["reference"], data["value"])
         return OperationResult(op.id, True, f"Set {data['reference']} on {data['target']}", details=result)
 

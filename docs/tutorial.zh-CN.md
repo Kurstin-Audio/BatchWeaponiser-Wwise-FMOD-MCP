@@ -1,6 +1,6 @@
 # 从两个音频修改计划开始
 
-[English](tutorial.md) · [首页](../README.md)
+[English](tutorial.md) · [首页](../README.md) · [原生编辑指南](native-edits.md)
 
 ## 1. 连接助手
 
@@ -79,3 +79,35 @@
 | 看不到工具 | 用配置里的可执行文件运行 `--help`，核对绝对路径并重启客户端。手动启动 stdio 时，程序会安静地等待输入。 |
 | 能列出工具，连不上制作软件 | 核对已打开的工程和相应的 WAAPI 或 Script Server 设置。 |
 | 校验失败或令牌过期 | 检查对象路径、工程身份和未保存改动。解决原因后重新预览。 |
+
+## FMOD 分档限声和 KeyOff
+
+`nest_stage_pairs` 适用于已保存、无待保存修改且已停止播放的事件。母事件不限实例数，没有参数页和内部事件。每轨按顺序放一段带音量 ADSR、开启 Async 和 Cut 的非循环蓄力，再接一段同步打击。两段都按轨道顺序匹配同一档位，从 1 开始。所有打击在共用 Sustain Point 后 1 毫秒、蓄力音块结束处开始。使用局部标签型 GameParameter 的 GUID，档位参数需覆盖所有轨道编号，并保留索引 0 用于释放。
+
+用 `draft_fmod_operation_plan` 说明用途，单独传入以下操作。请替换两个示例 GUID。
+
+```json
+[{
+  "type": "nest_stage_pairs",
+  "event": "{00000000-0000-0000-0000-000000000001}",
+  "stage_parameter": "{00000000-0000-0000-0000-000000000002}"
+}]
+```
+
+1. 将原始草稿传入 `validate_fmod_operation_plan`，开启 `check_fmod`。核对目标事件、音源、包络及将替换的音块。逐一确认授权后，在 `authorization_scope` 中仅提供 `event` 和按预览顺序排列的 `replace_sounds`。
+2. 将原始草稿、`confirm_project_path` 和授权范围传入 `apply_fmod_operation_plan`，先用 `dry_run=true` 预览。确认替换范围并接受操作无事务保护后，在预览时同时将 `ack_metadata_changes` 和 `ack_no_transaction` 设为 true，取得一次性令牌。
+3. 保持草稿、工程路径、授权范围和确认项不变，传入令牌并设 `dry_run=false`。检查待保存内容后单独保存。操作中断时先核对 Studio 和快照。工具不会自动回滚、保存或构建。
+
+每次播放前设定档位，保持到 KeyOff。释放时，母事件将本实例的档位归零并触发打击。预览时核对 `keyoff` 的目标和值。旧版双参数设计若要保留原档位，可显式提供 `phase_parameter`，另用局部三标签参数，初始索引为 1，释放索引为 2。每档内部事件同时只接受一个实例，禁止抢占。蓄力只播一次，空时间线负责等待，打击通过独立时间线保留裁剪和淡出。同档播完可再次触发，每轮去重由游戏逻辑负责。
+
+## 编辑或删除 FMOD 已有事件
+
+先停止播放目标事件，并处理工程里待保存的改动。每次确认只给 `draft_fmod_operation_plan` 传一条操作。将示例 GUID 换成目标事件的实际 GUID。
+
+```json
+[{"type":"edit_event","event":"{00000000-0000-0000-0000-000000000001}","changes":{"volume":-6,"note":"UI"}}]
+```
+
+一次可修改多个字段，包括名称、备注、主轨音量和音高、文件夹 GUID、输出总线 GUID 和 Bank 列表。`banks` 会替换全部分配，空数组表示清空。编辑音块时，在 `event` 同级传入 `instrument` GUID，在 `changes` 中指定 start、length、volume 等音块属性。删除整个事件时使用 `delete_event`，只指定事件 GUID，省略 changes。源音频文件会保留。
+
+用 `validate_fmod_operation_plan` 并设置 `check_fmod=true`。请用户核对目标、修改前后值或删除范围及引用。确认后，用原草稿调用 `apply_fmod_operation_plan`，传入准确的 `confirm_project_path`，把核对过的 `required_scope` 作为 `authorization_scope`，将 `dry_run`、`ack_metadata_changes`、`ack_no_transaction` 均设为 true。再将 `dry_run` 改为 false，并把 `confirmation.token` 作为 `token` 执行。检查结果后单独保存。操作中断时先核对 Studio 和快照，系统不会自动回滚。

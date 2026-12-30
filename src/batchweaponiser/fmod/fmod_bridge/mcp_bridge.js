@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------
-   FMOD MCP bridge, v1.10.0
+   FMOD MCP bridge, v1.11.0
 
    Installed into a project's Scripts folder by the MCP's install_bridge tool.
    It exposes a closed set of named functions; the MCP calls them by name with a
@@ -75,7 +75,7 @@
     }
 
     var B = {
-        VERSION: "1.10.0",
+        VERSION: "1.11.0",
         API_SCHEMA: 4,
         SOURCE_FILE: (typeof __filename === "string") ? __filename : null,
         _session: null
@@ -616,6 +616,19 @@
             }
             result.sort(); return result;
         }
+        var optionalUnset={
+            "MasterEventFolder": ["name"],
+            "Workspace": ["builtBanksEncryptionKey", "builtBanksOutputDirectory"],
+            "WorkspaceChangelist": ["filesOnHold", "filesExplicitlyLocked"],
+            "ProjectSettings": ["openWindows", "windowLayout"],
+            "SnapshotList": ["name"],
+            "SingleSound": ["name"],
+            "MasterAssetFolder": ["dawProjectSourceDirectory", "assetPath", "assetDirectory"],
+            "MasterTagFolder": ["name"],
+            "EventSound": ["name"],
+            "CommandSound": ["name"],
+            "GameParameter": ["enumerationLabels", "initialValue"]
+        };
         function property(value) {
             valuesRead++;
             if(typeof value==="string") textRead+=value.length;
@@ -673,7 +686,12 @@
                     if(/^ui/.test(pk) || ["cursorPosition","playheadPosition","isSelected"].indexOf(pk)!==-1) continue;
                     var rawValue;
                     rawValue=undefined;
-                    try {rawValue=o[pk];row.properties[pk]=property(rawValue);}
+                    try {
+                        rawValue=o[pk];
+                        // An unset optional property is distinct from null or an empty string.
+                        row.properties[pk]=((pk==="note" || (optionalUnset[row.entity]||[]).indexOf(pk)>=0) && rawValue===undefined) ?
+                            {$type:"Undefined"} : property(rawValue);
+                    }
                     catch(propertyError) {throw Error("reachable property "+row.entity+" "+row.id+"."+pk+
                         " ("+typeof rawValue+", "+Object.prototype.toString.call(rawValue)+"): "+String(propertyError));}
                 }
@@ -1005,6 +1023,10 @@
         }
         function path(object) {
             identity();
+            // Non-addressable track and mixer nodes in 2.03.09 have no getPath.
+            // Use the same live GUID fallback as the independent graph reader.
+            if(object.getPath===undefined && ["MasterTrack","EventMixer"].indexOf(object.entity)>=0)
+                return guid(object.id);
             if(typeof object.getPath!=="function")throw Error("physical census path method is unavailable");
             var value=object.getPath();identity();
             if(value===null || value===undefined)return guid(object.id);
@@ -1251,8 +1273,8 @@
         var request=contract.request;
         keys(request,["event","mixer","value","expected_current","expected_event_graph_sha256"]);
         var event=guid(request.event),masterId=guid(request.mixer);
-        if(event===masterId||request.value!==1||integer(request.expected_current)<1||request.expected_current>65||
-                contract.no_op!==(request.expected_current===1)||request.expected_event_graph_sha256!==contract.before_event_graph_sha256)
+        if(event===masterId||[1,2,4].indexOf(request.value)<0||integer(request.expected_current)<1||request.expected_current>65||
+                contract.no_op!==(request.expected_current===request.value)||request.expected_event_graph_sha256!==contract.before_event_graph_sha256)
             fail("Physical request value/current/full graph contract differs");
         identity(contract.project_identity);
         if(Object.prototype.hasOwnProperty.call(contract,"physical_state_sha256")){
@@ -1348,9 +1370,9 @@
             fail("Physical contract selected owner differs from reciprocal census");
         var old=before.census.nodes.filter(function(n){return n.id===masterId;})[0].properties;
         if(old.maxInstances!==request.expected_current||integer(old.instanceStealing)>2147483647)fail("Physical original fields differ");
-        projected.census.nodes.filter(function(n){return n.id===masterId;})[0].properties.maxInstances=1;
-        var physical=projected.graph.nodes.filter(function(n){return n.id===masterId;})[0];physical.properties.maxInstances=1;
-        if(Object.prototype.hasOwnProperty.call(physical,"maxInstances"))physical.maxInstances=1;
+        projected.census.nodes.filter(function(n){return n.id===masterId;})[0].properties.maxInstances=request.value;
+        var physical=projected.graph.nodes.filter(function(n){return n.id===masterId;})[0];physical.properties.maxInstances=request.value;
+        if(Object.prototype.hasOwnProperty.call(physical,"maxInstances"))physical.maxInstances=request.value;
         if(!same(projected,after))fail("Physical expected delta includes unreviewed changes");
         function fence(stage){phase=stage;phases.push(stage);env.fence(stage);
             if(!same(identity(env.identity()),contract.project_identity))fail("Original physical project/runtime identity changed");}
@@ -1444,13 +1466,13 @@
                     var master=objects(before);
                     if(contract.no_op){var again=read("forward_noop");if(!same(again,before))fail("Physical no-op state changed");completed=true;return {changed:false,journal:null,observation:again,native_qualified:false};}
                     phase="journal";journal={kind:"physical_instance_limit",operation_id:operationId,id:masterId,
-                        event:event,property:"maxInstances",before:request.expected_current,written:1,
+                        event:event,property:"maxInstances",before:request.expected_current,written:request.value,
                         instance_stealing_raw:old.instanceStealing,contract_sha256:contract.contract_sha256};
                     env.record(clone(journal));
                     // A journal callback can read SDK/host state. Repeat the COMPLETE
                     // state and endpoints after it, before the actual setter.
                     if(!same(read("forward_imminent"),before))fail("Physical state changed while recording journal");
-                    master=objects(before);phase="forward_setter";writesMayHaveApplied=true;master.maxInstances=1;
+                    master=objects(before);phase="forward_setter";writesMayHaveApplied=true;master.maxInstances=request.value;
                     current=read("forward_after");if(!same(current,after))fail("Physical setter changed unreviewed state or did not take");
                     objects(after);if(!same(read("forward_final"),after))fail("Physical final state changed");
                     completed=true;return {changed:true,journal:clone(journal),observation:current,native_qualified:false};
@@ -2847,8 +2869,8 @@
             throw new BridgeError("E_BAD_ARGS", "Parameter definition contract does not match the opening.");
     }
 
-    var FMOD_PHYSICAL_READER_SOURCES={"instance_limit_graph_read.js":"33c6b499a60be44dc8400a9cebfabfc97fe6c76e71413e06a674562c0b96d42d","instance_limit_read.js":"d89aea776d1417d2f8b183ba749906bbcbd113261c0a9c2a1f9275132d36cf4f","path_preservation_read.js":"b66a685f8561573523ce24b1a9871e04b924b2f4eccbb559cc9d90ed51c83ef5"};
-    var FMOD_PHYSICAL_RUNTIME_SHA256="2bf5dc6dfa2e5da09e45cf638a75b791716d9b2ceab37661ef9b15eae4c19dca";
+    var FMOD_PHYSICAL_READER_SOURCES={"instance_limit_graph_read.js":"33c6b499a60be44dc8400a9cebfabfc97fe6c76e71413e06a674562c0b96d42d","instance_limit_read.js":"99d2115fedb4a1ad293ca2d3f55f9d891b13827a485c4985fcff3d3a03c22735","path_preservation_read.js":"607d7bd84698239fa407419a40744ff93ac35de588c0e3f4bf4bf63a51935dd5"};
+    var FMOD_PHYSICAL_RUNTIME_SHA256="da80acdbad0b26ff9f926c8b6041d1f837213604a311cfd4107e32ace9427a7f";
 
     function physicalGraphCore(view) {
         var graph=view.graph,root=graph.roots[0],node=graph.nodes.filter(function(row){return row.id===root;})[0];
@@ -3227,6 +3249,7 @@
         }
         var rules = {
             createEventFolder: ["parentFolder", "EventFolder"], createEvent: ["parentFolder", "Event"],
+            createBank: ["parentFolder", "Bank"], createMixerGroup: ["output", "MixerGroup"],
             attachParameterPreset: ["event", "ParameterProxy"], createGroupTrack: ["event", "GroupTrack"],
             createTimelineTrack: ["event", "GroupTrack"], addTimelineMultiInstrument: ["track", "MultiSound"],
             addTimelineEventInstrument: ["track", "EventSound"], addTimelineProgrammerSound: ["track", "ProgrammerSound"], addEventPluginEffect: ["event", "PluginEffect"], addEventReturnTrack: ["event", "ReturnTrack"],
@@ -3279,8 +3302,8 @@
             permitted(wasCreated(state, object("event")),
                 "return track requires this plan's new Event.");
         } else if (name === "addEventMarkerTrack") {
-            permitted(wasCreated(state, object("event")),
-                "marker track requires this plan's new Event.");
+            permitted(markerHostAllowed(state, object("event")),
+                "marker track requires a new or explicitly authorized Event.");
         } else if (name === "addNamedMarker" || name === "addLoopRegion" || name === "addSustainPoint"
                 || name === "addTransitionMarker" || name === "addTransitionRegion") {
             permitted(wasCreated(state, object("track")),
@@ -3885,7 +3908,17 @@ function readCommandModel() {
                 if (nodes.length >= cap) { truncated=true; return; }
                 var row={id:id,entity:entity,path:path(o),page:null};
                 visitedObjects[id]=o;
-                if(val(o,"isValid")!==true)problem(o,"isValid","visited graph object is dead or has unknown validity");
+                var validity=val(o,"isValid");
+                if(validity!==true) {
+                    var diagnostic="unresolved";
+                    try {
+                        var rebound=studio.project.lookup(id);
+                        if(rebound && rebound.id===id && rebound.entity===entity)
+                            diagnostic=rebound.isValid===true?"live replacement":"invalid or unknown";
+                    } catch(rebindError) { diagnostic="lookup failed"; }
+                    problem(o,"isValid","visited graph object is dead or has unknown validity ("+
+                        entity+", "+(validity===false?"false":"unknown")+", GUID lookup: "+diagnostic+")");
+                }
                 row.properties=properties(o);
                 if(entity==="MultiSound") {
                     // Relationship edges are later sorted for stable hashing.
@@ -4024,8 +4057,8 @@ function readCommandModel() {
             if(containerClose===true) refs=refs.concat(["references","folder"]);
             // Sound.triggerConditions is the actual SDK relationship (not
             // `conditions`). Absence/unreadability cannot prove an unconditional
-            // selector. Preserve nodes for diagnostics; concrete condition
-            // subtype dependencies are not yet qualified for a writable graph.
+            // selector. Only verified ParameterCondition dependencies on
+            // supported sounds can contribute to a complete graph.
             if(/Sound/.test(ownerEntity)) {
                 try {
                     var triggerRelation=owner.relationships && owner.relationships.triggerConditions;
@@ -4056,8 +4089,30 @@ function readCommandModel() {
                     if(JSON.stringify(triggerIds.sort())!==JSON.stringify(directTriggerIds.sort()))
                         throw Error("triggerConditions direct and relationship identities disagree");
                     for(var tl=0;tl<triggerRows.length && !truncated;tl++) link(owner,"triggerConditions",triggerRows[tl],false);
-                    if(triggerRows.length) problem(owner,"triggerConditions",
-                        "condition subtype dependency graph is not yet qualified; writes are refused");
+                    for(var ci=0;ci<triggerRows.length && !truncated;ci++) {
+                        var cond=triggerRows[ci];
+                        if(cond.entity!=="ParameterCondition" ||
+                                ["SingleSound","EventSound"].indexOf(ownerEntity)<0) {
+                            problem(owner,"triggerConditions","condition subtype dependency graph is not yet qualified; writes are refused");
+                            continue;
+                        }
+                        var param=cond.parameter, rel=cond.relationships && cond.relationships.parameter;
+                        var dst=rel && rel.destinations, props=seen[cond.id].properties;
+                        if(!param || param.isValid!==true || param.entity!=="GameParameter" ||
+                                !rel || rel.cardinality!=="ToOne" || !Array.isArray(dst) || dst.length!==1 ||
+                                !dst[0] || dst[0].id!==param.id || dst[0].entity!==param.entity || dst[0].isValid!==true ||
+                                typeof props.minimum!=="number" || typeof props.maximum!=="number" ||
+                                props.minimum>props.maximum || props.minimum!==cond.minimum || props.maximum!==cond.maximum ||
+                                (cond.owner && (cond.owner.id!==owner.id || cond.owner.isValid!==true)))
+                            throw Error("ParameterCondition has invalid owner, parameter binding or range");
+                        link(cond,"parameter",param,false);
+                        var dep=seen[param.id] && seen[param.id].properties;
+                        if(!dep || typeof dep.minimum!=="number" || typeof dep.maximum!=="number" ||
+                                dep.minimum>props.minimum || dep.maximum<props.maximum ||
+                                dep.minimum!==param.minimum || dep.maximum!==param.maximum ||
+                                cond.parameter.id!==param.id || cond.parameter.isValid!==true)
+                            throw Error("ParameterCondition dependency bounds are not proven");
+                    }
                 } catch(triggerReadError) {problem(owner,"triggerConditions",triggerReadError);}
             }
             // CommandTarget is polymorphic (Event derives from it). Its optional
@@ -7339,6 +7394,7 @@ function createOwnedAudioImportSession(host) {
                 requirePlan(input);
                 var target = studio.project.lookup(entry.id);
                 if (!target || !isLive(target)) { restored.push({id:entry.id,property:entry.property,result:"missing"}); continue; }
+                if(entry.kind==="created_route") {restored.push(entry.restoreRoute(input));continue;}
                 if(entry.kind==="playlist_weights") {restored.push(restorePlaylistWeights(entry));continue;}
                 if(entry.kind==="playlist_modes") {restored.push(restorePlaylistModes(entry));continue;}
                 if(entry.kind==="bank_addition") {
@@ -7607,6 +7663,13 @@ function createOwnedAudioImportSession(host) {
         var abortReport={ planId: state.planId, restored: restored, deleted: report,
             containerConflict:containerConflict,
             createdDeletionUncertain:!!(state.createdDeletionUncertain||state.selectorCreationUncertain) };
+        if(abortReport.createdDeletionUncertain) {
+            abortReport.unverifiedCreations=state.created.filter(function(record){
+                return !report.some(function(row){return row.id===record.id &&
+                    (row.result==="deleted" || row.result==="already-absent");});
+            }).map(function(record){return {id:record.id,entity:record.entity};});
+            abortReport.recoveryAdvice="Do not save or retry. Inspect the retained GUIDs and compare the pre-Apply snapshot before recovery.";
+        }
         abortReport.rollbackConfirmed=!abortReport.createdDeletionUncertain;
         return finishAbort(input,state,abortReport);
     });
@@ -10378,11 +10441,27 @@ function createOwnedAudioImportSession(host) {
         if(value==="Magnet") return 2;
         throw new BridgeError("E_BAD_ARGS","loopMode must be official project.regionLoopMode None, Looping, or Magnet");
     }
+    function markerHostAllowed(state,event) {
+        if(!event || event.entity!=="Event" || event.isValid!==true)return false;
+        if(wasCreated(state,event))return true;
+        var scope=state.authorizationScope, id=String(event.id);
+        return GUID_RE.test(id) && scope && scope.existing_objects.some(function(row){
+            return row.ref===id && scopeMatches(state,row.ref,event);
+        }) && scope.create_under.some(function(row){
+            return row.ref===id && row.types.indexOf("MarkerTrack")!==-1;
+        });
+    }
+    function requireMarkerHost(input) {
+        var ref=requireRef(input,"event"), event=writeGuard(ref,"marker host"), state=requirePlan(input);
+        if(!markerHostAllowed(state,event) || (!wasCreated(state,event) && ref!==String(event.id)))
+            throw new BridgeError("E_TARGET_NOT_DECLARED","Unauthorized marker host");
+        return event;
+    }
     function requireMarkerParents(input) {
         var track=requireNewContainerParent(input,requireRef(input,"track"),"MarkerTrack");
         var event=track.event;
-        if(!event || String(event.entity)!=="Event" || event.isValid!==true || !wasCreated(requirePlan(input),event))
-            throw new BridgeError("E_TARGET_NOT_DECLARED","MarkerTrack is not on this plan's new Event");
+        if(!markerHostAllowed(requirePlan(input),event))
+            throw new BridgeError("E_TARGET_NOT_DECLARED","MarkerTrack is not on an authorized Event");
         var timeline=event.timeline;
         if(!timeline || String(timeline.entity)!=="Timeline" || timeline.isValid!==true)
             throw new BridgeError("E_STUDIO_ERROR","marker needs the new Event Timeline");
@@ -10505,8 +10584,8 @@ function createOwnedAudioImportSession(host) {
         // Official 2.03.14 Event.addMarkerTrack(): "Adds a marker track to the event."
         // "Returns the newly created model.MarkerTrack."
         requireContainerFields(input,["event"]);
-        var event=requireNewContainerParent(input,requireRef(input,"event"),"Event");
-        function parents(){requireNewContainerParent(input,requireRef(input,"event"),"Event");}
+        var event=requireMarkerHost(input);
+        function parents(){sameSelectorObject(requireMarkerHost(input),event,"marker host");}
         parents();
         var relation=event.relationships && event.relationships.markerTracks;
         if(!relation || relation.cardinality!=="ToMany" || typeof relation.isOrdered!=="boolean")
@@ -12078,13 +12157,39 @@ function createOwnedAudioImportSession(host) {
         if(eventIdentity.entity!=="Event" || ["MixerGroup","MixerMaster"].indexOf(busIdentity.entity)<0 ||
                 ["MixerGroup","MixerMaster"].indexOf(beforeIdentity.entity)<0)
             throw new BridgeError("E_AMBIGUOUS","Routing endpoints have unsupported types.");
+        // Studio can expose an unnamed MixerInput through the Event and a
+        // named proxy through lookup. Bind the two views separately. Never
+        // accept two conflicting concrete paths, or a change to either view.
+        var lookupInput=routeIdentity(resolveLive(inputIdentity.id,"routing input"));
+        if(lookupInput.id!==inputIdentity.id || lookupInput.entity!==inputIdentity.entity ||
+                (lookupInput.path!==lookupInput.id && inputIdentity.path!==inputIdentity.id &&
+                 lookupInput.path!==inputIdentity.path))
+            throw new BridgeError("E_AMBIGUOUS","Routing input proxy identity/path changed.");
+        // Studio derives the input path from its current bus and the Event name.
+        // Project only that exact transition, never adopt a post-setter path.
+        var leaf=eventIdentity.path.slice(eventIdentity.path.lastIndexOf("/")+1);
+        function projectedInput(original,output) {
+            if(output.id===beforeIdentity.id || original.entity!=="MixerInput" ||
+                    !leaf || eventIdentity.path.indexOf("event:/")!==0 ||
+                    beforeIdentity.path.indexOf("bus:/")!==0 || output.path.indexOf("bus:/")!==0)
+                return original;
+            function under(path){return path+(path.slice(-1)==="/"?"":"/")+leaf;}
+            if(original.path!==under(beforeIdentity.path))return original;
+            return {id:original.id,entity:original.entity,path:under(output.path)};
+        }
         function confirmRoute(currentIdentity) {
-            var identities=[eventIdentity,inputIdentity,beforeIdentity,busIdentity];
+            var identities=[eventIdentity,projectedInput(lookupInput,currentIdentity),beforeIdentity,busIdentity];
             for(var pass=0;pass<2;pass++)for(var ri=0;ri<identities.length;ri++) {
                 var expected=identities[ri];
                 var live=resolveLive(expected.id,"routing endpoint");
-                if(scalarCanonical(routeIdentity(live))!==scalarCanonical(expected))
-                    throw new BridgeError("E_AMBIGUOUS","Routing endpoint identity/path changed.");
+                var observed=routeIdentity(live), fields=["id","entity","path"];
+                for(var fi=0;fi<fields.length;fi++)if(observed[fields[fi]]!==expected[fields[fi]])
+                    throw new BridgeError("E_AMBIGUOUS","Routing endpoint identity/path changed.",{
+                        endpoint:["event","mixerInput","previousOutput","targetBus"][ri],
+                        field:fields[fi],pass:pass+1});
+                if(ri===1 && scalarCanonical(routeIdentity(event.mixerInput))!==scalarCanonical(projectedInput(inputIdentity,currentIdentity)))
+                    throw new BridgeError("E_AMBIGUOUS","Event mixer input identity/path changed.",{
+                        endpoint:"event.mixerInput",field:"identity_or_path",pass:pass+1});
             }
             var currentInput=event.mixerInput;
             requirePlan(input);
@@ -12108,6 +12213,26 @@ function createOwnedAudioImportSession(host) {
            which is why resolveLive throws rather than returning something falsy. */
         var changed=beforeIdentity.id!==busIdentity.id;
         requirePlan(input);
+        var state=requirePlan(input);
+        if(changed && wasCreated(state,event)) {
+            // The factory receipt proves the original output. Restore it before
+            // the created-object census, including a setter that threw after writing.
+            state.journal.push({kind:"created_route",id:eventIdentity.id,property:"output",
+                before:beforeIdentity.id,written:busIdentity.id,restoreRoute:function(abortInput) {
+                    requirePlan(abortInput);
+                    if(!wasCreated(state,event))
+                        throw new BridgeError("E_AMBIGUOUS","Route owner is not a creation of this plan.");
+                    var current=mixerInput.output;
+                    if(referenceValueMatches(current,busIdentity)) {
+                        confirmRoute(busIdentity);
+                        requirePlan(abortInput);
+                        mixerInput.output=previous;
+                    }
+                    confirmRoute(beforeIdentity);
+                    return {id:eventIdentity.id,property:"output",before:beforeIdentity.id,
+                        after:beforeIdentity.id,result:"restored"};
+                }});
+        }
         if(changed) mixerInput.output = bus;
         requirePlan(input);
         var after = pathOf(mixerInput.output);
@@ -12381,6 +12506,7 @@ function createOwnedAudioImportSession(host) {
     // Scoped catalog mirrors fmod_scalars.py. No generic fallback for unknown
     // entities/fields or null/unset originals in an independently scoped plan.
     var SCALAR_RULES = {
+        start:["SingleSound","time"],length:["SingleSound","duration"],
         note:["Event","string"],maxVoices:["Event","one"],isCutoff:["SingleSound","boolean"],
         looping:["SingleSound","boolean"],
         volume:["SingleSound","number"],pitch:["SingleSound","number"],
@@ -12403,7 +12529,7 @@ function createOwnedAudioImportSession(host) {
             ((sheetScalar(property) || property==="isCutoff") && entity==="EventSound"));
     }
     function scalarPlacementRequired(property, entity) {
-        return sheetScalar(property) || (["EventSound","MultiSound"].indexOf(entity)>=0 && property==="isCutoff");
+        return property==="start" || property==="length" || sheetScalar(property) || (["EventSound","MultiSound"].indexOf(entity)>=0 && property==="isCutoff");
     }
     function scalarCatalogValue(property, value, previous) {
         var rule=SCALAR_RULES[property], kind=rule && rule[1], valid=false;
@@ -12411,6 +12537,7 @@ function createOwnedAudioImportSession(host) {
         else if(kind && typeof value==="number" && isFinite(value)) {
             valid=true;
             if(kind==="time") valid=value>=0;
+            if(kind==="duration") valid=value>0;
             if(kind==="percent") valid=value>=0 && value<=100;
             if(kind==="one") valid=Math.floor(value)===value && (previous ? value>=0 : value===1);
             var bounds=ADSR_VALUE_BOUNDS[property];
@@ -12450,6 +12577,16 @@ function createOwnedAudioImportSession(host) {
         }}
         if(!owned[id] || (rule[0]==="Event" && core.event.id!==id))
             throw new BridgeError("E_TARGET_NOT_DECLARED","Scalar object is not owned by the exact Event.");
+        if(property==="start" || property==="length") {
+            var timingEdges=core.edges.filter(function(e){return e.source===id;});
+            function timingTarget(rel,entity) {
+                var links=timingEdges.filter(function(e){return e.relationship===rel;});
+                return links.length===1 && core.nodes.some(function(n){return n.id===links[0].target && n.entity===entity;});
+            }
+            if(!timingTarget("parameter","Timeline") || !timingTarget("audioFile","AudioFile") ||
+                    timingEdges.some(function(e){return ["fadeInCurve","fadeOutCurve"].indexOf(e.relationship)>=0;}))
+                throw new BridgeError("E_BAD_ARGS","Timing requires direct Timeline placement without fades.");
+        }
         if(scalarPlacementRequired(property,String(object.entity)))scalarInstrumentPlacement(core,id,property,allowNestedEdit);
         if(String(object.entity)==="MultiSound" && property==="isCutoff")validateMultiSoundMembers(core,id);
         if(String(object.entity)==="EventSound") {
@@ -13143,6 +13280,15 @@ function createOwnedAudioImportSession(host) {
         if(state.playlistScalarComposition && wasCreated(state,object))
             throw new BridgeError("E_BAD_ARGS","Composition scalars require existing independently authorized objects.");
         var property = requireString(input, "property");
+        if(property==="start" || property==="length") {
+            if(!state.authorizationScope || !("expectedCurrent" in input) || object.entity!=="SingleSound")
+                throw new BridgeError("E_BAD_ARGS","Timing requires exact SingleSound scope.");
+            scalarCatalogValue("start",object.start,true);
+            scalarCatalogValue("length",object.length,true);
+            scalarCatalogValue(property,input.value,false);
+            if((property==="start"?input.value+object.length:object.start+input.value)>2147483.647)
+                throw new BridgeError("E_BAD_ARGS","Timeline end exceeds the signed millisecond range.");
+        }
         if(["maxVoices","maxInstances","instanceStealing"].indexOf(property)>=0)
             throw new BridgeError("E_BAD_ARGS","Instance limits require the exact independently scoped physical transaction; generic cap/stealing writes are forbidden.");
         if(String(object.entity)==="MultiSound" && property==="isCutoff" && !state.authorizationScope)
