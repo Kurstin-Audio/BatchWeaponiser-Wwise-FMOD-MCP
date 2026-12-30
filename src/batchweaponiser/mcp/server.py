@@ -2830,9 +2830,9 @@ def install_fmod_bridge(
     description=(
         "Use this to replace an already-installed MCP bridge script with the "
         "version packaged in this server, and to reload it. The old file is copied "
-        "into the tool's state directory before it is replaced. Also the way to "
-        "reload an unchanged bridge: it clears the loaded copy before evaluating "
-        "the source, which is the only way a stale in-memory bridge gets replaced. "
+        "into the tool's state directory before it is replaced. When disk bytes "
+        "and the live bridge match, stop at already_installed (no token or write). "
+        "An unchanged file can still be reloaded to repair a stale runtime. "
         "Previews by default, same token flow as install."
     ),
     annotations=ToolAnnotations(

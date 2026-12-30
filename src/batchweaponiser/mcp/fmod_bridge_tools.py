@@ -242,6 +242,7 @@ def _build_live_plan(
         workspace_id=identity["workspace_id"],
         project_key=identity["project_key"],
         filename=filename,
+        loaded_bridge=loaded,
     )
     plan["safety"] = {
         "dirty_state_required": True,
@@ -463,13 +464,15 @@ def _dry_run_report(
         "plan_id": plan_id,
         "loaded_bridge": loaded,
         "confirmation": token_data,
-        "will_verify_metadata_unchanged": True,
-        "will_snapshot_metadata": True,
+        "will_verify_metadata_unchanged": token_data is not None,
+        "will_snapshot_metadata": token_data is not None,
         "recent_installs": read_install_log(state, limit=10),
         "next_step": (
             "Review plan.writes, plan.deletes, both scope scans and the project "
             "identity; then call again with dry_run=False and the token."
             if token_data
+            else "Bridge is up to date. No write or reload needed."
+            if plan["action"] == "upgrade" and plan["verdict"] == "already_installed"
             else "Nothing to do or the plan was refused; inspect verdict and refusals."
         ),
     }

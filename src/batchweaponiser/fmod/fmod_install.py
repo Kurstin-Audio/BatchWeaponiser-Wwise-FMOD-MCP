@@ -303,6 +303,7 @@ def build_plan(
     filename: str = BRIDGE_FILENAME,
     scripts_dir: str | Path | None = None,
     other_scripts_dir: str | Path | None = None,
+    loaded_bridge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Describe exactly what the write would do, and why it might not happen.
 
@@ -412,6 +413,19 @@ def build_plan(
                 filename + " is not present, so there is nothing to upgrade. Use "
                 "install_bridge."
             )
+        elif (
+            target_matches
+            and loaded_bridge
+            and loaded_bridge.get("state") == "loaded"
+            and loaded_bridge.get("loaded_version") == source.version
+            and loaded_bridge.get("loaded_api_schema") == source.api_schema
+            and (
+                loaded_bridge.get("reported_source_file") is None
+                or paths_agree(loaded_bridge["reported_source_file"], target.as_posix())
+            )
+        ):
+            verdict = "already_installed"
+            findings.append("The installed bytes and running bridge match the package. No upgrade needed.")
         elif target_matches:
             # Not "nothing to do": the file matching does not mean the loaded copy
             # matches, and re-evaluating the source is exactly how a stale loaded
