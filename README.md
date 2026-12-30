@@ -25,7 +25,7 @@ Run `check_fmod_bridge` before editing. If versions differ, preview `upgrade_fmo
 
 **推荐让 Agent 帮你配置。** 可以直接说“请用虚拟环境安装这个仓库，帮我配置本地 stdio MCP 客户端。只传 `target` 为 `wwise` 或 `fmod` 调用 `inspect_native_objects`，列出可编辑内容，先不要改工程。”
 
-**1.0.0rc3** · Python 3.10+ · Windows PowerShell · Local stdio
+**1.0.0rc4** · Python 3.10+ · Windows PowerShell · Local stdio
 
 From the source root, run these commands. 在源码根目录执行以下命令。
 

@@ -219,7 +219,7 @@ def refuse_non_wwise_apply_operation_plan(target: str, *, dry_run: bool) -> dict
 
 mcp = LocalMCPServer(
     "BatchWeaponiser",
-    version="1.0.0rc3",
+    version="1.0.0rc4",
     instructions=(
         "Use this when the user wants to preview or apply changes to an audio "
         "authoring project: Wwise over WAAPI, or FMOD Studio over its scripting "
