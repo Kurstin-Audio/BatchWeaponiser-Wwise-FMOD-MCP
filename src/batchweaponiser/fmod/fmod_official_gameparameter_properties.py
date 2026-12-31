@@ -174,6 +174,7 @@ def qualify_gameparameter_property_read(
     second_identity: Mapping[str, Any] | None = None,
     enum_map: Mapping[str, Any] | None = None,
     truncated: bool = False,
+    selector_unset_initial_value: bool = False,
 ) -> dict[str, Any]:
     """Qualify official GameParameter definition-property reads. Not a write grant."""
     problems: list[str] = []
@@ -222,6 +223,9 @@ def qualify_gameparameter_property_read(
         if field["omitted"]:
             numeric_ok = False
             problems.append(name + " was omitted or unreadable; that is not an official empty number")
+        elif name == "initialValue" and selector_unset_initial_value and field["value"] is None:
+            # The selector binds trigger slots without substituting a default.
+            continue
         elif not _finite_number(field["value"]):
             numeric_ok = False
             problems.append(name + " is not an official finite number")
@@ -260,10 +264,12 @@ def qualify_gameparameter_property_read(
         if minimum > maximum:
             range_reversed = True
             problems.append("official readable minimum is greater than maximum; values were not swapped or invented")
-        elif not minimum <= initial <= maximum:
+        elif initial is not None and not minimum <= initial <= maximum:
             initial_outside_numeric_range = True
             problems.append("parameter initialValue is outside the official numeric minimum/maximum range")
-        if type_name in {"UserDiscrete", "UserEnumeration"} and any(value != int(value) for value in (minimum, maximum, initial)):
+        if type_name in {"UserDiscrete", "UserEnumeration"} and any(
+            value != int(value) for value in (minimum, maximum, initial) if value is not None
+        ):
             problems.append("discrete/labeled parameter range and default must be integral")
         if type_name == "UserEnumeration" and labels is not None:
             last_index_span = len(labels) == maximum - minimum + 1
@@ -279,7 +285,7 @@ def qualify_gameparameter_property_read(
             else:
                 labels_consistent = False
                 problems.append("enumeration label count disagrees with both the documented last-index span and the stored-maximum count convention")
-            if initial != int(initial) or int(initial) < 0 or int(initial) >= len(labels):
+            if initial is not None and (initial != int(initial) or not 0 <= int(initial) < len(labels)):
                 initial_not_label_index = True
                 problems.append("parameter initialValue is not an index of an official enumeration label")
             if last_index_span:
@@ -567,6 +573,9 @@ def describe_values_conflict_with_official_snapshot(
         ("initialValue", initial_value),
     ):
         official, omitted = official_value(name)
+        if name == "initialValue" and not omitted and describe_value is None and official is None:
+            # Matching nulls agree but may not qualify for the caller.
+            continue
         if omitted:
             if describe_value is not None:
                 problems.append("describe " + name + " conflicts with the official ManagedProperty two-read")

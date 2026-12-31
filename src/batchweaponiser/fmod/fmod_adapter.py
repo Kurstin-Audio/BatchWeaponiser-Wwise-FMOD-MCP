@@ -999,7 +999,7 @@ class FmodBackendAdapter:
                 if not expected or graph.get("graph_sha256") != expected:
                     errors.append("Event topology changed after the selector draft")
             if isinstance(parameter_ref, str) and not parameter_ref.startswith("op:"):
-                parameter = self.describe_parameter(parameter_ref)
+                parameter = self.describe_selector_parameter(parameter_ref)
                 expected = op.data.get("expected_parameter_sha256")
                 if not expected or parameter.get("parameter_sha256") != expected:
                     errors.append("Parameter definition changed after the selector draft")
@@ -1609,7 +1609,20 @@ class FmodBackendAdapter:
             first = dict(first, complete=False, problems=merged)
         return first, second, reader_sha256, merged
 
+    def describe_selector_parameter(self, ref: str) -> dict[str, Any]:
+        reader = self.describe_parameter
+        if getattr(reader, "__func__", None) is not FmodBackendAdapter.describe_parameter:
+            # A custom backend owns its parameter evidence and may implement
+            # only the public reader signature.
+            return reader(ref)
+        return self._describe_parameter(ref, max_consumers=500, for_selector=True)
+
     def describe_parameter(self, ref: str, *, max_consumers: int = 500) -> dict[str, Any]:
+        return self._describe_parameter(ref, max_consumers=max_consumers, for_selector=False)
+
+    def _describe_parameter(
+        self, ref: str, *, max_consumers: int, for_selector: bool,
+    ) -> dict[str, Any]:
         """Resolve one existing discrete/labeled parameter without mutating Studio."""
         if not is_object_ref(ref) or not (ref.startswith("parameter:/") or _GUID_RE.match(ref)):
             raise ValueError("Not a valid FMOD parameter reference: " + repr(ref))
@@ -1729,6 +1742,9 @@ class FmodBackendAdapter:
                     break
             if parameter_type == "UserEnumeration" and not labels and not problems:
                 problems.append("enumeration labels are not exposed live and no matching Metadata labels were found")
+        first_official, second_official, reader_sha256, official_problems = (
+            self._read_official_gameparameter_properties_two_pass(ref)
+        )
         after_identity = self.check_connection()
         if (
             before_identity.project_path != after_identity.project_path
@@ -1755,18 +1771,34 @@ class FmodBackendAdapter:
             except OverflowError:
                 return False
 
-        for field in ("minimum", "maximum", "initialValue"):
+        # Both official observations must agree on the actual stored null.
+        # An omitted/unreadable field, unknown entity, or catalog default
+        # alone cannot qualify. Keep the public definition read strict.
+        initial_property = ((first_official.get("instance_map") or {}).get("properties") or {}).get("initialValue") or {}
+        selector_unset_initial_value = (
+            for_selector and parameter_type == "UserDiscrete" and payload.get("isGlobal") is False
+            and payload.get("initialValue") is None
+            and first_official.get("complete") is True and not official_problems
+            and first_official.get("parameter_id") == payload.get("parameterId")
+            and first_official.get("instance_id") == payload.get("id")
+            and initial_property.get("dataType") == "Double" and initial_property.get("present") is True
+            and initial_property.get("omitted") is not True and "error" not in initial_property
+            and "value" in initial_property and initial_property["value"] is None
+        )
+        numeric_fields = ("minimum", "maximum") if selector_unset_initial_value else ("minimum", "maximum", "initialValue")
+        for field in numeric_fields:
             value = payload.get(field)
             if not finite_number(value):
                 problems.append("parameter " + field + " is unreadable")
-        bounds = [payload.get(field) for field in ("minimum", "maximum", "initialValue")]
+        bounds = [payload.get(field) for field in numeric_fields]
         if all(finite_number(value) for value in bounds):
-            minimum, maximum, initial = bounds
+            minimum, maximum = bounds[:2]
+            initial = payload.get("initialValue")
             if minimum > maximum:
                 problems.append(
                     "official readable minimum is greater than maximum; values were not swapped or invented"
                 )
-            elif not minimum <= initial <= maximum:
+            elif initial is not None and not minimum <= initial <= maximum:
                 problems.append(
                     "parameter initialValue is outside the official numeric minimum/maximum range"
                 )
@@ -1784,7 +1816,6 @@ class FmodBackendAdapter:
             "project_path": after_identity.project_path or "",
             "workspace_id": str((after_identity.details or {}).get("workspace_id") or ""),
         }
-        first_official, second_official, reader_sha256, official_problems = self._read_official_gameparameter_properties_two_pass(ref)
         live_identity_bound = (
             before_identity.connected is True
             and after_identity.connected is True
@@ -1812,11 +1843,7 @@ class FmodBackendAdapter:
                 second_identity=second_identity,
                 enum_map=first_official.get("enum_map"),
                 truncated=False,
-                parameter_id=(
-                    first_official.get("parameter_id")
-                    if type(first_official.get("parameter_id")) is str
-                    else (payload.get("parameterId") if type(payload.get("parameterId")) is str else None)
-                ),
+                selector_unset_initial_value=selector_unset_initial_value,
             )
         else:
             live_provenance = unperformed_live_official_property_provenance(
@@ -1834,7 +1861,6 @@ class FmodBackendAdapter:
                 },
                 identity=live_identity,
                 second_identity=second_identity,
-                parameter_id=payload.get("parameterId") if type(payload.get("parameterId")) is str else None,
             )
             official_audit = dict(official_audit, read_qualified=False, qualified=False)
             if LIVE_OFFICIAL_SCHEMA_UNOBTAINED not in official_audit["problems"]:
@@ -1867,6 +1893,8 @@ class FmodBackendAdapter:
             if item not in problems:
                 problems.append(item)
         public_audit = public_gameparameter_property_audit(official_audit, live_provenance=live_provenance)
+        if selector_unset_initial_value:
+            public_audit["read_scope"] = "selector_discrete_slots_with_unset_initial_value"
         result = {
             "found": True,
             "ref": ref,

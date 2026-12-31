@@ -219,7 +219,7 @@ def refuse_non_wwise_apply_operation_plan(target: str, *, dry_run: bool) -> dict
 
 mcp = LocalMCPServer(
     "BatchWeaponiser",
-    version="1.0.0rc4",
+    version="1.0.0rc5",
     instructions=(
         "Use this when the user wants to preview or apply changes to an audio "
         "authoring project: Wwise over WAAPI, or FMOD Studio over its scripting "
@@ -374,7 +374,10 @@ def inspect_object_tree(object_path: str, depth: int = 1, max_nodes: int = 200) 
 @threaded_tool(
     title="Query Wwise objects",
     description=(
-        "Bounded official object query. Provide waql or a from clause, not both. "
+        'Query Wwise by GUID with from_clause={"id":["{GUID}"]}, by exact object path '
+        'with from_clause={"path":["..."]}, or by type using waql=\'$ from type Sound where name = "Click"\'. '
+        'Use $ from type SoundBank to list banks. For properties request fields like "@Volume". '
+        "Provide waql or a from clause, not both. "
         "from queries are bounded with the official transform range. A raw WAQL string "
         "has no official server-side limit in the same call, so results are sliced to "
         "the limit and marked truncated; that is a return cap, not a proven WAQL cost cap. "
@@ -405,7 +408,6 @@ def query_wwise_objects(
             }
         )
         with service.apply_lock:
-            service.connect()
             return ok(**apply_wwise_query(service, admission))
     except WwiseApplyRefused as exc:
         return exc.to_result(dry_run=True)
@@ -493,8 +495,12 @@ def draft_native_edits(target: Literal["wwise", "fmod"], request: str,
 @threaded_tool(
     title="Draft operation plan",
     description=(
-        "Use this when the user has described Wwise changes in natural language. "
-        "Pass explicit operations when Codex has already parsed them, or pass event/audio routing inputs."
+        "Draft Wwise changes, including building/generating existing SoundBanks. For a Windows SFX "
+        'Bank build, pass operations=[{"type":"generate_soundbanks","soundbanks":["MyBank"],'
+        '"platforms":["Windows"],"skip_languages":true,"write_to_disk":true}]. '
+        "Use exact existing Bank and platform names. Validate with validate_operation_plan, "
+        "then use apply_operation_plan dry-run to review the output scope before authorized execution. "
+        "Also accepts explicit edit operations or event/audio routing inputs."
     ),
     annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
     structured_output=True,
@@ -681,7 +687,9 @@ def preview_apply_template(
 
 @threaded_tool(
     title="Preview SoundBank changes",
-    description="Use this when the user asks to create SoundBanks or add events/objects to SoundBanks.",
+    description=("Preview creating a Wwise SoundBank and adding objects to it. "
+                 "For building or generating an existing Bank, use draft_operation_plan "
+                 "with the generate_soundbanks operation."),
     annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
     structured_output=True,
 )
@@ -1136,7 +1144,12 @@ def inspect_fmod_templates(
     description=("Save a named immutable recipe revision in the local FMOD template library, "
                  "never in the Studio project or Wwise library. Defaults to preview; "
                  "saving requires dry_run=false and the exact previewed confirm_template_sha256. "
-                 "validation_bindings are checked but not stored. Optional definition.event_routing "
+                 'Example template_definition={"schema":1,"target":"fmod","name":"Empty Event",'
+                 '"parameters":{"event_name":{"type":"name"}},'
+                 '"operations":[{"id":"event","type":"create_event",'
+                 '"data":{"name":{"$param":"event_name"},"parent_folder":"event:/"}}]} '
+                 'with validation_bindings={"event_name":"Click"}. '
+                 "validation_bindings are checked but not stored. Optional template_definition.event_routing "
                  "pins folder routing rules in the same revision hash; its validation bindings must "
                  "match the rules. It stores no per-run binding set or authorization. "
                  "This is not a project Apply token."),
@@ -1164,7 +1177,8 @@ def save_fmod_template(
         "Use this to draft a live, read-only FMOD batch from absolute WAV files. "
         "It creates only explicitly named Event/Instrument/Bank/routing structure, "
         "accepts one reviewed, pre-existing FMOD AssetFolder per WAV or safely derives "
-        "that destination below one explicit source_asset_root, marks owned events "
+        "that destination below one explicit source_asset_root. Use event:/ for the root, "
+        "bank:/Master for the existing Master Bank and bus:/ for the root bus. It marks owned events "
         "for exact idempotency, and refuses same-name unowned objects."
     ),
     annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
@@ -1218,7 +1232,10 @@ def draft_ui_oneshot_batch(
     title="Draft grouped FMOD UI one-shot batches",
     description=(
         "Use this to draft several explicitly classified UI one-shot groups as one "
-        "live, read-only FMOD plan. Every WAV must name its existing FMOD AssetFolder; "
+        "live, read-only FMOD plan. Each group has id, audio_files, feature_names, "
+        "asset_subdirs, target_event_folder, bank and bus. Use an empty string in asset_subdirs "
+        "for a WAV at the Assets root and event:/ to place events in the event root. "
+        "Groups at the event root must still use distinct event and asset paths. "
         "the helper creates only explicitly named EventFolders, Events and Banks, "
         "and rejects cross-group path conflicts."
     ),
@@ -1257,7 +1274,10 @@ def draft_grouped_ui_oneshot_batch(
     description=(
         "Use this for discrete or labeled parameter-driven playback. It creates "
         "sounds on a ParameterProxy page, never on the Timeline, and returns an "
-        "independent authorization_scope. AHDSR binds all eight envelope values, including "
+        'authorization_scope to carry with the plan through validation and Apply preview. '
+        'For a hard switch use transition="cut", parameter_ref="parameter:/MyParameter", '
+        'and mappings=[{"value":0,"audio_ref":"asset:/Click.wav"}]. Use label in place of value for a labeled slot. '
+        "AHDSR binds all eight envelope values, including "
         "hold_ms/decay_ms (default 0 ms); attack/release default 500 ms. "
         "It refuses destructive migration. event_instance_limit must currently be omitted: "
         "physical EventMixerMaster composition is not qualified; Event.maxVoices is not evidence."

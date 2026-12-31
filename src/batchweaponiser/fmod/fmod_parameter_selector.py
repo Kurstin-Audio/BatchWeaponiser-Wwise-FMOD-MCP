@@ -229,6 +229,11 @@ def _envelope_number(field: str, value: Any) -> bool:
         return False
 
 
+def read_selector_parameter(adapter: Any, ref: str) -> dict[str, Any]:
+    reader = getattr(adapter, "describe_selector_parameter", adapter.describe_parameter)
+    return reader(ref)
+
+
 def selector_graph_problems(adapter: Any, graph: dict[str, Any], parameter: dict[str, Any],
                             contract: dict[str, Any], *, check_transition: bool = True) -> list[str]:
     """Single semantic oracle for post-write verification and manual idempotency.
@@ -471,7 +476,7 @@ def validate_selector_live(adapter: Any, plan: Any) -> None:
     if event_ref.startswith("op:"):
         return  # creation collision and parameter CAS are checked per operation
     graph = adapter.inspect_event_graph(event_ref, max_nodes=10000)
-    parameter = adapter.describe_parameter(contract["parameter"])
+    parameter = read_selector_parameter(adapter, contract["parameter"])
     if not graph.get("complete") or graph.get("graph_sha256") != contract.get("expected_event_graph_sha256"):
         raise ValueError("existing Event graph changed or is incomplete")
     if parameter.get("parameter_sha256") != contract.get("expected_parameter_sha256"):
@@ -556,7 +561,7 @@ def draft_parameter_selector_plan(
                 "peak_db": peak_db, "sustain_db": sustain_db, "final_db": final_db}
 
     requested_parameter_ref=parameter_ref
-    parameter = adapter.describe_parameter(parameter_ref)
+    parameter = read_selector_parameter(adapter, parameter_ref)
     if isinstance(parameter,dict) and parameter.get('entity')=='GameParameter':
         original=copy.deepcopy(parameter)
         if original.get('found') is not True or original.get('problems') or not original.get('parameter_sha256'):
@@ -565,9 +570,9 @@ def draft_parameter_selector_plan(
         if (type(resolution) is not dict or resolution.get('complete') is not True
                 or resolution.get('parameter_id')!=original.get('parameter_id') or not resolution.get('preset_ref')):
             raise ValueError('GameParameter could not be mapped to one exact existing Preset')
-        parameter_ref=resolution['preset_ref'];parameter=adapter.describe_parameter(parameter_ref)
+        parameter_ref=resolution['preset_ref'];parameter=read_selector_parameter(adapter, parameter_ref)
         fields=('parameter_id','parameter_type','minimum','maximum','initial_value','enumeration_labels','is_global')
-        again=adapter.describe_parameter(requested_parameter_ref)
+        again=read_selector_parameter(adapter, requested_parameter_ref)
         if (not parameter or parameter.get('found') is not True or parameter.get('entity')!='ParameterPreset' or parameter.get('id')!=parameter_ref
                 or parameter.get('problems') or original.get('problems')
                 or type(again) is not dict or again.get('found') is not True or again.get('problems')

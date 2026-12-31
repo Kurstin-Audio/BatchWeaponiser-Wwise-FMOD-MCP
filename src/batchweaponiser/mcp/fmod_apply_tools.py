@@ -3964,10 +3964,10 @@ def _apply_standalone_envelope(adapter: Any, op: Operation, data: dict[str, Any]
 
 
 def _verify_parameter_selector(adapter: Any, data: dict[str, Any]) -> dict[str, Any]:
-    from batchweaponiser.fmod.fmod_parameter_selector import selector_graph_problems
+    from batchweaponiser.fmod.fmod_parameter_selector import read_selector_parameter, selector_graph_problems
 
     graph = adapter.inspect_event_graph(str(data.get("event")), max_nodes=10000)
-    parameter = adapter.describe_parameter(str(data.get("parameter")))
+    parameter = read_selector_parameter(adapter, str(data.get("parameter")))
     problems = selector_graph_problems(adapter, graph, parameter, data)
     if parameter.get("parameter_sha256") != data.get("expected_parameter_sha256"):
         problems.append("Parameter definition changed during Apply")

@@ -200,8 +200,8 @@ class WwiseWaapi:
             self.connect()
 
     def call(self, procedure: str, args: dict[str, Any] | None = None, _allow_reconnect: bool = True) -> dict[str, Any] | None:
-        self.ensure_connected_for_call(procedure)
         with self._lock:
+            self.ensure_connected_for_call(procedure)
             try:
                 args = args or {}
                 journal_entry: dict[str, Any] | None = None
@@ -245,6 +245,8 @@ class WwiseWaapi:
                 if _allow_reconnect and procedure != "ak.wwise.core.getInfo" and transport_failed:
                     self.connected = False
                     self.client = None
+                    if procedure in READ_ONLY_PROCEDURES and self._wamp_call_timed_out:
+                        raise WaapiError(f"WAAPI call failed [{procedure}]: {exc}") from exc
                     if procedure in READ_ONLY_PROCEDURES:
                         try:
                             self.connect()

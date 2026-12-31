@@ -27,7 +27,7 @@ from batchweaponiser.fmod.fmod_state import sha256_file
 
 
 MARKER_PREFIX = "batchweaponiser.ui_oneshot.v1:"
-_EVENT_PATH_RE = re.compile(r"^event:/[^\r\n\"'`;{}]+$")
+_EVENT_PATH_RE = re.compile(r"^event:/[^\r\n\"'`;{}]*$")
 _BANK_PATH_RE = re.compile(r"^bank:/[^\r\n\"'`;{}]+$")
 _BUS_PATH_RE = re.compile(r"^bus:/[^\r\n\"'`;{}]*$")
 _ALLOWED_TEMPLATE_FIELDS = frozenset({"feature", "stem", "index"})
@@ -88,9 +88,9 @@ def draft_ui_oneshot_batch_plan(
         except ValueError as exc:
             raise FmodUiBatchRefused(str(exc)) from exc
     if not _EVENT_PATH_RE.fullmatch(target_event_folder) or not _path_components_safe(
-        target_event_folder, "event:/", allow_root=False
+        target_event_folder, "event:/", allow_root=True
     ):
-        raise FmodUiBatchRefused("target_event_folder must be a non-root event:/ path.")
+        raise FmodUiBatchRefused("target_event_folder must be event:/ or a safe path below it.")
     if not _BANK_PATH_RE.fullmatch(bank) or not _path_components_safe(
         bank, "bank:/", allow_root=False
     ):
@@ -329,6 +329,8 @@ def _folder_target(adapter: Any, target: str) -> tuple[str, list[dict[str, Any]]
         if existing.get("entity") not in {"EventFolder", "MasterEventFolder"}:
             raise FmodUiBatchRefused("target_event_folder resolves to a non-folder: " + target)
         return target, []
+    if target == "event:/":
+        raise FmodUiBatchRefused("The root EventFolder does not resolve: event:/")
     parent, _, name = target.rpartition("/")
     if not parent or not name:
         raise FmodUiBatchRefused("target_event_folder must have a resolvable parent.")
@@ -454,7 +456,7 @@ def draft_grouped_ui_oneshot_batch_plan(
         target_event_folder = str(raw_group["target_event_folder"])
         bank = str(raw_group["bank"])
         naming_template = str(raw_group.get("naming_template") or "ui_{feature}")
-        if target_event_folder.casefold() in seen_folders:
+        if target_event_folder != "event:/" and target_event_folder.casefold() in seen_folders:
             raise FmodUiBatchRefused(
                 "Two groups target the same EventFolder; split or merge them before drafting: "
                 + target_event_folder
